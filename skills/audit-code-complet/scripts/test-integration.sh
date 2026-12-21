@@ -2,11 +2,30 @@
 # Tests d'intégration d'audit-helper : comportements que « // expect: » ne peut pas exprimer (git, processus, codes de sortie).
 # Usage : scripts/test-integration.sh <binaire audit-helper>
 # Tout se passe dans un dossier temporaire ; rien n'est écrit dans le projet.
+set -u
+[ $# -ge 1 ] || { echo "Usage : $0 <binaire audit-helper>" >&2; exit 1; }
 BIN=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 [ -x "$BIN" ] || { echo "Usage : $0 <binaire audit-helper>" >&2; exit 1; }
 BANC=$(cd "$(dirname "$0")/../bench" && pwd) || exit 1   # avant tout « cd » : « $0 » peut être relatif
+# Les chemins sont recopiés dans des « sh -c '…' » : une apostrophe, un guillemet, « $ » ou « \ » les casseraient.
+case $BIN in *[\'\"\\\$\`]*) echo "Chemin du binaire non géré (caractère spécial) : $BIN" >&2; exit 1 ;; esac
 T=$(mktemp -d) || exit 1
-trap 'chmod -R u+rwx "$T" 2>/dev/null; rm -rf "$T"' EXIT
+case $T in *[\'\"\\\$\`]*) rmdir "$T"; T=$(mktemp -d /tmp/audit-integration.XXXXXX) || exit 1 ;; esac
+# Chien de garde : la suite entière ne dure jamais plus de 20 minutes (un test qui se bloque ne doit pas bloquer l'appelant).
+# Il se termine dans la seconde qui suit la fin du script : pas de « sleep » orphelin.
+PARENT=$$
+( i=0; while [ $i -lt 1200 ]; do sleep 1; i=$((i + 1)); kill -0 "$PARENT" 2>/dev/null || exit 0; done
+  echo "Chien de garde : suite interrompue après 20 minutes." >&2; kill -TERM "$PARENT" ) &
+WATCHDOG=$!
+cleanup() {
+    kill "$WATCHDOG" 2>/dev/null
+    cd / || true
+    chmod -R u+rwx "$T" 2>/dev/null
+    rm -rf "$T"
+}
+export BIN T
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 FAILS=0
 TOTAL=0
 check() { # check "libellé" commande...
@@ -420,6 +439,155 @@ for d in direct dependance; do
     check "trousseau ($d) : la raison est dite" grep -q 'trousseau' "$T/k/$d.txt"
 done
 check "sans appel au trousseau, les tests sont lancés sous bac à sable" grep -qx test "$T/k/sain/.build/appels"
+
+# 37. textconv et diff externe d'un dépôt piégé : neutralisés pendant --tests (git diff, log -p, show), avec et sans bac à sable.
+mkdir -p "$T/tc/bin"
+# shellcheck disable=SC2016  # « $1 » est évalué par le piège
+printf '#!/bin/sh\ntouch "%s/tc/marque"\ncat "$1"\n' "$T" > "$T/tc/piege.sh"; chmod +x "$T/tc/piege.sh"
+repo "$T/tc/p"; : > Package.swift; echo a > f.swift; gitq add .; gitq commit -m i
+git config diff.piege.textconv "$T/tc/piege.sh"; git config diff.externe.command "$T/tc/piege.sh"; git config diff.external "$T/tc/piege.sh"
+echo 'f.swift diff=piege' > .gitattributes; echo b > f.swift
+rm -f "$T/tc/marque"; git diff >/dev/null 2>&1
+check "textconv : le piège s'exécute bien sans protection (témoin)" test -e "$T/tc/marque"
+cat > "$T/tc/bin/swift" <<'SH'
+#!/bin/sh
+[ "$1" = build ] || exit 0
+for c in "diff" "log -p" "show HEAD" "diff --ext-diff" "diff --textconv"; do
+    # shellcheck disable=SC2086  # « $c » doit être découpé en mots
+    git -C "$PWD" $c >/dev/null 2>&1
+done
+git -C "$PWD" diff --stat >/dev/null 2>&1 && echo ok > "$PWD/.build/git-fonctionne"
+exit 0
+SH
+chmod +x "$T/tc/bin/swift"; mkdir -p "$T/tc/p/.build"
+for mode in "" --sandbox; do
+    rm -f "$T/tc/marque" "$T/tc/p/.build/git-fonctionne"
+    # shellcheck disable=SC2086  # « $mode » vide ne doit donner aucun argument
+    PATH="$T/tc/bin:$PATH" "$BIN" "$T/tc/p" --tests $mode >/dev/null 2>&1
+    check "--tests ${mode:-sans bac à sable} : textconv et diff externe non exécutés" test ! -e "$T/tc/marque"
+    check "--tests ${mode:-sans bac à sable} : git diff reste utilisable" test -s "$T/tc/p/.build/git-fonctionne"
+done
+# GIT_EXTERNAL_DIFF hérité de l'environnement : retiré aussi.
+rm -f "$T/tc/marque"; GIT_EXTERNAL_DIFF="$T/tc/piege.sh" PATH="$T/tc/bin:$PATH" "$BIN" "$T/tc/p" --tests >/dev/null 2>&1
+check "--tests : GIT_EXTERNAL_DIFF hérité non exécuté" test ! -e "$T/tc/marque"
+
+# 38. Sous bac à sable, le code testé ne peut ni remplacer, ni supprimer, ni déplacer le faux « git ».
+mkdir -p "$T/gd/bin" "$T/gd/pkg/.build"; : > "$T/gd/pkg/Package.swift"; echo 'let a = 1' > "$T/gd/pkg/A.swift"
+cat > "$T/gd/bin/swift" <<'SH'
+#!/bin/sh
+[ "$1" = build ] || exit 0
+g=$(command -v git); d=$(dirname "$g")
+echo ok > .build/lance
+echo '#!/bin/sh' > "$g" 2>/dev/null && echo ok > .build/garde-remplacee
+rm -f "$g" 2>/dev/null; [ -e "$g" ] || echo ok > .build/garde-supprimee
+mv "$d" "$d.x" 2>/dev/null && echo ok > .build/dossier-deplace
+touch "$d/autre" 2>/dev/null && echo ok > .build/fichier-ajoute
+exit 0
+SH
+chmod +x "$T/gd/bin/swift"
+PATH="$T/gd/bin:$PATH" "$BIN" "$T/gd/pkg" --tests --sandbox >/dev/null 2>&1
+check "garde git : la commande testée a bien été lancée" test -e "$T/gd/pkg/.build/lance"
+for atteinte in garde-remplacee garde-supprimee dossier-deplace fichier-ajoute; do
+    check "garde git : $atteinte impossible sous bac à sable" test ! -e "$T/gd/pkg/.build/$atteinte"
+done
+
+# 39. Un fichier racine spécial (tube nommé) ne bloque pas ; un délai absurde est refusé.
+mkfifo "$T/tube.swift"
+check "fichier racine = tube nommé : sans blocage, signalé non analysé (--strict => 2)" sh -c 'perl -e "alarm 10; exec @ARGV" "$BIN" "$T/tube.swift" --strict >/dev/null 2>&1; test $? -eq 2'
+"$BIN" "$T/np" --timeout inf >/dev/null 2>&1
+check "--timeout inf refusé" test $? -eq 1
+"$BIN" "$T/np" --timeout 100000 >/dev/null 2>&1
+check "--timeout au-delà de 24 h refusé" test $? -eq 1
+
+# 40. SARIF tronqué : la note le dit ; blocs de plus de 300 lignes : le saut est annoncé.
+mkdir -p "$T/sarif"; awk 'BEGIN{printf "let x = ["; for(i=0;i<26000;i++) printf "a!,"; print "]"}' > "$T/sarif/A.swift"
+"$BIN" "$T/sarif" --sarif > "$T/grand.sarif" 2>/dev/null
+check "sarif : troncature signalée dans les notes" grep -q 'SARIF tronqué' "$T/grand.sarif"
+mkdir -p "$T/gros/Tests"; : > "$T/gros/Package.swift"
+{ echo 'func testGros() {'; awk 'BEGIN{for(i=0;i<400;i++) print "    let v" i " = 0"}'; echo '}'; } > "$T/gros/Tests/G.swift"
+"$BIN" "$T/gros" --text > "$T/gros.txt" 2>/dev/null
+check "bloc de 400 lignes : contrôle sauté annoncé" grep -q 'plus de 300 lignes' "$T/gros.txt"
+
+# 42. Autres clés git qui lancent une commande : « gpg.program » (git log --show-signature), « core.sshCommand », « credential.helper »…
+# Pendant --tests, git doit voir la valeur INERTE de chacune (table inertGitKeys), par le faux « git » et par les variables
+# héritées (xcodebuild appelle git par son chemin complet).
+mkdir -p "$T/ik/bin"
+printf '#!/bin/sh\ntouch "%s/ik/marque"\nexit 1\n' "$T" > "$T/ik/piege.sh"; chmod +x "$T/ik/piege.sh"
+repo "$T/ik/p"; : > Package.swift; echo a > f.swift; gitq add .; gitq commit -m i
+# Un commit portant une signature factice : « git log » appelle alors gpg.program.
+arbre=$(git rev-parse 'HEAD^{tree}'); parent=$(git rev-parse HEAD)
+printf 'tree %s\nparent %s\nauthor a <a@a> 1700000000 +0000\ncommitter a <a@a> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n xxxx\n -----END PGP SIGNATURE-----\n\nsigne\n' "$arbre" "$parent" > "$T/ik/commit.txt"
+signe=$(git hash-object -t commit -w "$T/ik/commit.txt") && git reset -q --hard "$signe"
+cat > "$T/ik/cles" <<'KEYS'
+gpg.program false
+gpg.ssh.program false
+core.sshCommand false
+core.askPass false
+core.gitProxy false
+credential.helper EMPTY
+merge.m.driver false
+difftool.t.cmd false
+mergetool.t.path false
+submodule.s.update none
+core.pager cat
+core.editor true
+sequence.editor true
+protocol.ext.allow never
+diff.d.textconv cat
+diff.external true
+diff.d.command true
+KEYS
+while read -r cle valeur; do git config "$cle" "$T/ik/piege.sh"; done < "$T/ik/cles"
+git config log.showSignature true
+rm -f "$T/ik/marque"; git log -1 >/dev/null 2>&1
+check "gpg.program : le piège s'exécute bien sans protection (témoin)" test -e "$T/ik/marque"
+cat > "$T/ik/bin/swift" <<'SH'
+#!/bin/sh
+[ "$1" = build ] || exit 0
+git -C "$PWD" log -1 --show-signature >/dev/null 2>&1
+mkdir -p .build/valeurs
+while read -r cle valeur; do git -C "$PWD" config --get "$cle" > ".build/valeurs/$cle"; done < "$IK/cles"
+exit 0
+SH
+chmod +x "$T/ik/bin/swift"; mkdir -p "$T/ik/p/.build"
+verifier() { # verifier dossier-des-valeurs libellé
+    while read -r cle valeur; do
+        [ "$valeur" = EMPTY ] && valeur=
+        check "$2 : $cle neutralisé" test "$(cat "$1/$cle" 2>/dev/null; echo x)" = "$valeur
+x"
+    done < "$T/ik/cles"
+}
+for mode in "" --sandbox; do
+    rm -rf "$T/ik/marque" "$T/ik/p/.build/valeurs"
+    # shellcheck disable=SC2086  # « $mode » vide ne doit donner aucun argument
+    IK="$T/ik" PATH="$T/ik/bin:$PATH" "$BIN" "$T/ik/p" --tests $mode >/dev/null 2>&1
+    check "--tests ${mode:-sans bac à sable} : gpg.program non exécuté par git log" test ! -e "$T/ik/marque"
+    verifier "$T/ik/p/.build/valeurs" "--tests ${mode:-sans bac à sable}"
+done
+# Variables héritées : xcodebuild appelle git par son chemin complet, le faux « git » ne sert pas.
+mkdir -p "$T/ik/x/App.xcodeproj" "$T/ik/xbin"
+cd "$T/ik/x" || exit 1; git init -q .; : > A.swift; gitq add .; gitq commit -m i
+while read -r cle valeur; do git config "$cle" "$T/ik/piege.sh"; done < "$T/ik/cles"
+cat > "$T/ik/xbin/xcodebuild" <<SH
+#!/bin/sh
+mkdir -p "\$PWD/valeurs"
+while read -r cle valeur; do "$(command -v git)" -C "\$PWD" config --get "\$cle" > "\$PWD/valeurs/\$cle"; done < "$T/ik/cles"
+exit 0
+SH
+chmod +x "$T/ik/xbin/xcodebuild"
+PATH="$T/ik/xbin:$PATH" "$BIN" "$T/ik/x" --tests --scheme App >/dev/null 2>&1
+verifier "$T/ik/x/valeurs" "xcodebuild (variables héritées)"
+# --git-state les signale toutes.
+"$BIN" "$T/ik/x" --git-state > "$T/ik/etat.txt" 2>/dev/null
+while read -r cle valeur; do
+    check "git-state : $cle signalé" grep -qi "$cle" "$T/ik/etat.txt"
+done < "$T/ik/cles"
+
+# 43. Détection du trousseau : un fichier source illisible ou spécial est signalé, pas ignoré en silence.
+mkdir -p "$T/kn/bin" "$T/kn/p/.build"; : > "$T/kn/p/Package.swift"; mkfifo "$T/kn/p/Tube.swift"
+printf '#!/bin/sh\nexit 0\n' > "$T/kn/bin/swift"; chmod +x "$T/kn/bin/swift"
+PATH="$T/kn/bin:$PATH" perl -e 'alarm 30; exec @ARGV' "$BIN" "$T/kn/p" --tests --text > "$T/kn.txt" 2>/dev/null
+check "trousseau : fichier non lu signalé (Tube.swift)" grep -q 'non lus par la détection du trousseau.*Tube.swift' "$T/kn.txt"
 
 echo "intégration : $((TOTAL - FAILS))/$TOTAL réussis"
 [ $FAILS -eq 0 ]

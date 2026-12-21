@@ -1,5 +1,43 @@
 # Journal des versions
 
+## v4.2.1 — suite de l'audit de la 4.2.0 : toutes les clés git qui lancent une commande
+- **Sécurité (MOYEN)** : un dépôt piégé pouvait faire exécuter du code par `git log --show-signature`, `git verify-commit`
+  (`gpg.program`, `gpg.*.program`) ; preuve exécutée avant correction. Même famille, neutralisée par précaution :
+  `core.sshCommand`, `core.askPass`, `core.gitProxy`, `credential.helper`, `core.pager`/`pager.*`, `core.editor`,
+  `sequence.editor`, `merge.*.driver`, `difftool.*.cmd`/`mergetool.*.cmd`, `submodule.*.update`, `protocol.ext.allow`.
+- Une **table unique** (`inertGitKeys` : motif, forme `case` du shell, valeur inerte) sert à la détection (`--git-state`),
+  aux variables héritées par `xcodebuild` et au faux « git » : plus de trois listes à tenir d'accord.
+- La détection du trousseau signale les fichiers source qu'elle n'a pas pu lire (illisibles, spéciaux, plus de 8 Mo).
+- Tests : 194 contrôles d'intégration (122 avant), dont une vérification par clé, par le faux « git », par les
+  variables héritées et par `--git-state` ; 59 d'entre eux échouent sur la 4.2.0. Auto-test : 48 contrôles.
+
+## v4.2.0 — audit du skill par lui-même (4.1.1), tous les défauts corrigés
+Chaque correctif de sécurité a un test d'intégration qui échoue sur la 4.1.1 et passe sur la 4.2.0.
+- **Sécurité (HAUT)** : pendant `--tests`, un `diff.*.textconv`, un `diff.*.command` ou un `diff.external` déclarés par
+  un dépôt s'exécutaient quand SwiftPM, Xcode ou un script appelaient `git diff`, `log -p` ou `show`. Le faux « git »
+  remplace ces commandes par des commandes inertes (une valeur vide ferait échouer git), ajoute `--no-ext-diff
+  --no-textconv` aux sous-commandes qui produisent des diffs, et retire `GIT_EXTERNAL_DIFF` de l'environnement.
+- **Sécurité** : sous `--sandbox`, le faux « git » se trouvait dans un dossier inscriptible par le code testé, qui
+  pouvait le remplacer. Il est maintenant dans son propre dossier, interdit en écriture par le profil.
+- `ps` (arrêt d'un processus après le délai) a un délai de 3 s : un `ps` bloqué ne retient plus l'outil.
+- La détection du trousseau et un fichier racine ne lisent plus un tube nommé ou un fichier spécial (ils bloquaient).
+- Un secret passé en argument d'une commande n'est plus recopié dans le rapport (l'argument est remplacé en entier).
+- Le flux d'erreurs d'une commande est attendu aussi après le délai ; `--timeout` est borné à 24 h.
+- Notes ajoutées au rapport : SARIF tronqué à 25 000 constats ; blocs de plus de 300 lignes dont les contrôles
+  `test-without-assertion` et `racy-shared-mutation` sont sautés.
+- `--score` reconnaît les noms de fichiers à accents et à points.
+- Auto-test : cohérence de la table du préfiltre, tube nommé, `descendants()`, bloc trop long, secret en argument.
+- `test-integration.sh` : `set -u`, nettoyage et interruption propres, chien de garde de 20 minutes, chemins spéciaux
+  refusés ; 16 contrôles de plus (122).
+- Documentation : options `--strict`, `--timeout`, `--scheme`, `--max-findings`, `--score` dans `SKILL.md` ; règle
+  « haut » alignée sur la grille (aucun MOYEN ouvert) ; `YYYY` dans la checklist Swift ; `.build/` ignoré ; installation
+  sans `.git` expliquée.
+- **Défaut annoncé puis réfuté** : l'audit de la 4.1.1 jugeait `a!=b` faussement signalé comme déballage forcé. Le
+  compilateur lit bien `a! = b` (« cannot assign through '!' »), et la fixture `fixture-lexer.swift` le vérifie : rien
+  à corriger, la 4.0.0 avait raison.
+- Non modifiés, par choix : un lien de dossier interne n'est pas parcouru (ses fichiers sont lus par leur vrai chemin,
+  test 13) ; un fichier vide existant reste réécrit par `--manifest` et `--baseline-write` (test 19, rien n'est détruit).
+
 ## v4.1.1 — git appelé par les outils de build
 - **Sécurité** : `--tests` exécutait les filtres, le `fsmonitor` et les hooks d'un dépôt piégé, parce que SwiftPM et
   Xcode appellent git d'eux-mêmes. Ils sont neutralisés pendant les tests, avec ou sans `--sandbox`, pour le projet,

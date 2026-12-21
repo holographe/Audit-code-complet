@@ -1,4 +1,5 @@
 .DS_Store
 audit-helper
+.build/
 *.log
 AUDIT-STATE.md

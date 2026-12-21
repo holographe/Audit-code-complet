@@ -1,4 +1,4 @@
-# audit-code-complet 4.1.1 — macOS
+# audit-code-complet 4.2.1 — macOS
 
 Skill d'audit de code pour Claude Code et Vibe : état de départ, revue, preuve de chaque défaut, correction avec accord,
 rapport avec niveau de confiance. Le déroulé complet est dans `SKILL.md`, l'historique dans `CHANGELOG.md`.
@@ -17,7 +17,8 @@ rm -rf ~/.claude/skills/audit-code-complet && mkdir -p ~/.claude/skills && cp -R
 rm -rf ~/.vibe/skills/audit-code-complet && mkdir -p ~/.vibe/skills && cp -R skills/audit-code-complet ~/.vibe/skills/
 ```
 
-Ouvrir ensuite une nouvelle session. Le dossier contient son historique git (`git log`).
+Ouvrir ensuite une nouvelle session. L'historique est dans le dépôt GitHub (`git log` du dépôt cloné) ; la copie installée
+n'a pas de `.git` et fonctionne sans. Vérifier l'installation avec `audit-helper --version` après compilation.
 
 ## Vérifier
 
@@ -25,7 +26,7 @@ Ouvrir ensuite une nouvelle session. Le dossier contient son historique git (`gi
 cd ~/.claude/skills/audit-code-complet
 H="$(dirname "$(dirname "$(xcrun --find swiftc)")")/lib/swift/host"
 swiftc -O scripts/audit-helper.swift -o /tmp/audit-helper -I "$H" -L "$H" -lSwiftSyntax -lSwiftParser -Xlinker -rpath -Xlinker "$H"
-/tmp/audit-helper --selftest scripts/selftest-fixtures   # attendu : RÉSULTAT : OK
+/tmp/audit-helper --selftest scripts/selftest-fixtures   # attendu : RÉSULTAT : OK (ajouter --no-syntax pour le mode regex)
 scripts/test-integration.sh /tmp/audit-helper            # attendu : tout réussi
 rm /tmp/audit-helper
 ```

@@ -1,14 +1,14 @@
 # audit-code-complet
 
 Skill d'audit de code complet et correction itérative pour agents IA (Claude Code, Vibe).
-Version déposée : **4.1.1** — macOS uniquement. Licence MIT.
+Version déposée : **4.2.1** — macOS uniquement. Licence MIT.
 
 - Skill : [`skills/audit-code-complet/SKILL.md`](skills/audit-code-complet/SKILL.md)
 - Lisez-moi et installation : [`skills/audit-code-complet/LISEZMOI.md`](skills/audit-code-complet/LISEZMOI.md)
 - Historique : [`skills/audit-code-complet/CHANGELOG.md`](skills/audit-code-complet/CHANGELOG.md)
 - Outils : `skills/audit-code-complet/scripts/` (audit-helper.swift, test-integration.sh)
 - Banc de défauts plantés : `skills/audit-code-complet/bench/`
-- Archive téléchargeable : [`audit-code-complet-4.1.1.zip`](audit-code-complet-4.1.1.zip) (aussi en release v4.1.1)
+- Archive téléchargeable : [`audit-code-complet-4.2.1.zip`](audit-code-complet-4.2.1.zip) (aussi sous le tag v4.2.1)
 
 Installable directement via : `npx skills add holographe/audit-code-complet`
 

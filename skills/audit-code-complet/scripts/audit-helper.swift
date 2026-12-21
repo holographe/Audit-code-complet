@@ -4,7 +4,7 @@ import SwiftSyntax
 import SwiftParser
 #endif
 
-// audit-helper.swift — v4.1.1 — script auxiliaire du skill « audit-code-complet »
+// audit-helper.swift — v4.2.1 — script auxiliaire du skill « audit-code-complet »
 //
 // Rôle : produire des PISTES de revue (pas des preuves) et lancer build/tests/lint
 // de façon sûre, avec une sortie structurée (JSON par défaut, ou --text).
@@ -57,7 +57,7 @@ import SwiftParser
 // chaînes, arbre syntaxique pour quatre règles). Faux positifs ET faux négatifs possibles.
 // Un rapport vide ne prouve pas l'absence de défaut.
 
-let toolVersion = "4.1.1"
+let toolVersion = "4.2.1"
 
 // MARK: - Modèles
 
@@ -287,7 +287,7 @@ func parseOptions(_ argv: [String]) -> Options {
             guard let n = Int(value(for: arg)), n >= 1, n <= 20 else { fail("--repeat attend un entier entre 1 et 20") }
             options.repeatCount = n
         case "--timeout":
-            guard let t = Double(value(for: arg)), t > 0 else { fail("--timeout attend un nombre de secondes > 0") }
+            guard let t = Double(value(for: arg)), t > 0, t <= 86_400 else { fail("--timeout attend un nombre de secondes entre 0 et 86400 (24 h)") }
             options.timeout = t
         case "--max-findings":
             guard let n = Int(value(for: arg)), n >= 1 else { fail("--max-findings attend un entier >= 1") }
@@ -422,6 +422,7 @@ func runRaw(_ executable: String, _ arguments: [String], cwd: String?, timeout: 
             timedOut = running
             if running { killTree(process) }
             if outputOpen { _ = outputDone.wait(timeout: .now() + 2) }
+            if errorsOpen { _ = errorsDone?.wait(timeout: .now() + 2) }
             break
         }
         if !outputOpen { Thread.sleep(forTimeInterval: 0.02) }   // audit:ignore sleep-call
@@ -436,7 +437,7 @@ func runRaw(_ executable: String, _ arguments: [String], cwd: String?, timeout: 
                      errorOutput: errors.text)
 }
 
-/// PID de tous les descendants de `pid` (via ps) ; vide si ps est indisponible.
+/// PID de tous les descendants de `pid` (via ps) ; vide si ps est indisponible ou ne répond pas sous 3 s.
 func descendants(of pid: Int32) -> [Int32] {
     let ps = Process()
     ps.executableURL = URL(fileURLWithPath: "/usr/bin/env")
@@ -444,11 +445,18 @@ func descendants(of pid: Int32) -> [Int32] {
     let pipe = Pipe()
     ps.standardOutput = pipe
     ps.standardError = FileHandle.nullDevice
+    ps.standardInput = FileHandle.nullDevice
     guard (try? ps.run()) != nil else { return [] }
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    ps.waitUntilExit()
+    let listing = OutputBuffer(limit: nil)
+    let finished = drain(pipe.fileHandleForReading, into: listing)
+    // Pas de runRaw ici : son délai appelle killTree, donc descendants(), et un ps bloqué ferait boucler l'arrêt.
+    guard finished.wait(timeout: .now() + 3) == .success else {
+        _ = kill(ps.processIdentifier, SIGKILL)
+        return []
+    }
+    ps.waitUntilExit()   // audit:ignore pipe-wait-order (le tube est lu en continu par drain)
     var children: [Int32: [Int32]] = [:]
-    for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+    for line in listing.text.split(separator: "\n") {
         let fields = line.split(separator: " ")
         guard fields.count == 2, let child = Int32(fields[0]), let parent = Int32(fields[1]) else { continue }
         children[parent, default: []].append(child)
@@ -476,7 +484,11 @@ func killTree(_ process: Process) {
 func runCommand(_ executable: String, _ arguments: [String], cwd: String?, timeout: Double,
                 environment: [String: String]? = nil) -> CommandResult {
     let raw = runRaw(executable, arguments, cwd: cwd, timeout: timeout, tailLimit: 8_000_000, environment: environment)
-    var result = CommandResult(command: raw.label,
+    // Un secret passé en argument ne doit pas ressortir dans le rapport : l'argument concerné est remplacé en entier.
+    let shownCommand = ([executable] + arguments)
+        .map { argument in splitLines(argument).contains { maskSecrets($0) != $0 } ? "(argument masqué)" : argument }
+        .joined(separator: " ")
+    var result = CommandResult(command: shownCommand,
                                exitCode: raw.exitCode,
                                timedOut: raw.timedOut,
                                durationSeconds: raw.duration,
@@ -1097,6 +1109,10 @@ func sarifDocument(findings: [Finding], rules: [Rule], uriPrefix: String,
     var allowed = CharacterSet.urlPathAllowed
     allowed.remove(charactersIn: ":")
     var occurrences: [String: Int] = [:]
+    var notes = notes
+    if findings.count > 25_000 {
+        notes.append("SARIF tronqué : \(findings.count - 25_000) constat(s) au-delà de 25 000 ne sont pas listés ici (le texte et le JSON ont la limite --max-findings).")
+    }
     let results: [[String: Any]] = findings.prefix(25_000).map { finding in
         let path = uriPrefix + finding.file
         let key = fnv1a64(Data((finding.rule + "\u{0}" + path + "\u{0}" + (finding.contentHash ?? "")).utf8))
@@ -1225,7 +1241,7 @@ func scoreReport(answers: String, report: String) -> (found: [String], missed: [
         return Item(id: cells[0], file: cells[1], kind: cells[3], severity: cells[4], text: cells[5], line: line)
     }
     guard !items.isEmpty else { return nil }
-    let citation = rx(#"([A-Za-z0-9_+\-]+\.swift):(\d+)"#)
+    let citation = rx(#"([\p{L}\p{N}_+.\-]+\.swift):(\d+)"#)
     var citations: [(file: String, line: Int)] = []
     for row in splitLines(report) {
         let lowered = row.lowercased()
@@ -1261,7 +1277,9 @@ func runScore(answers: String, report: String) -> Int32 {
 /// Intervalle de lignes [ouverture, fermeture] du bloc « { … } » qui s'ouvre à partir de la ligne `start`
 /// (sur cette ligne après `firstLineText`, ou au plus `openWithin` lignes plus bas), en comptant les accolades
 /// du code nettoyé. nil si aucun bloc équilibré n'est trouvé.
-func blockRange(_ lines: [String], from start: Int, firstLineText: String, openWithin: Int, limit: Int = 300) -> (open: Int, close: Int)? {
+/// `tooLong` passe à vrai quand le bloc dépasse `limit` lignes : le contrôle est alors sauté, et l'appelant doit le dire.
+func blockRange(_ lines: [String], from start: Int, firstLineText: String, openWithin: Int, limit: Int = 300,
+                tooLong: inout Bool) -> (open: Int, close: Int)? {
     var depth = 0
     var opened = false
     var openLine = start
@@ -1283,6 +1301,7 @@ func blockRange(_ lines: [String], from start: Int, firstLineText: String, openW
         if !opened && index - start >= openWithin { return nil }
         index += 1
     }
+    if opened && index < lines.count { tooLong = true }
     return nil
 }
 
@@ -1318,7 +1337,7 @@ func maskSecrets(_ line: String) -> String {
 /// `muted` : constats high masqués par « audit:ignore », à lister pour relecture.
 func scan(text: String, relativePath: String, rules: [Rule], literalUnwrapCalls: Set<String> = [], testContext: String = "",
           precise: Bool = syntaxAvailable)
-    -> (findings: [Finding], suppressed: Int, lines: Int, allowed: Int, muted: [Finding]) {
+    -> (findings: [Finding], suppressed: Int, lines: Int, allowed: Int, muted: [Finding], skippedBlocks: Int) {
     let raw = splitLines(text)
     let cleaned = sanitize(text)
     let total = min(raw.count, cleaned.code.count, cleaned.bare.count)
@@ -1328,6 +1347,7 @@ func scan(text: String, relativePath: String, rules: [Rule], literalUnwrapCalls:
     var muted: [Finding] = []
     var suppressed = 0
     var allowed = 0
+    var skippedBlocks = 0   // blocs trop longs pour les contrôles multi-lignes
 
     // Une ligne qui contient un secret est masquée dans TOUS les constats, pas seulement dans celui du secret.
     let redactors = rules.filter { $0.redact }
@@ -1500,7 +1520,11 @@ func scan(text: String, relativePath: String, rules: [Rule], literalUnwrapCalls:
             let hasTestAttribute = line.contains("@Test") || (i > 0 && bare[i - 1].contains("@Test"))
             guard params.isEmpty, name.hasPrefix("test") || hasTestAttribute else { continue }
             let afterSignature = ns.substring(from: m.range.location + m.range.length)
-            guard let block = blockRange(bare, from: i, firstLineText: afterSignature, openWithin: 2) else { continue }
+            var cut = false
+            guard let block = blockRange(bare, from: i, firstLineText: afterSignature, openWithin: 2, tooLong: &cut) else {
+                if cut { skippedBlocks += 1 }
+                continue
+            }
             var pieces: [String] = []
             for j in block.open...block.close { pieces.append(j == i ? afterSignature : bare[j]) }
             let body = pieces.joined(separator: "\n")
@@ -1531,7 +1555,11 @@ func scan(text: String, relativePath: String, rules: [Rule], literalUnwrapCalls:
         let ns = NSString(string: line)
         for entry in concurrentEntry.matches(in: line, options: [], range: NSRange(location: 0, length: ns.length)) {
             let afterEntry = ns.substring(from: entry.range.location + entry.range.length)
-            guard let block = blockRange(bare, from: i, firstLineText: afterEntry, openWithin: 0) else { continue }
+            var cut = false
+            guard let block = blockRange(bare, from: i, firstLineText: afterEntry, openWithin: 0, tooLong: &cut) else {
+                if cut { skippedBlocks += 1 }
+                continue
+            }
             var pieces: [String] = []
             for j in block.open...block.close { pieces.append(j == i ? afterEntry : bare[j]) }
             let body = pieces.joined(separator: "\n")
@@ -1581,7 +1609,7 @@ func scan(text: String, relativePath: String, rules: [Rule], literalUnwrapCalls:
                                 hint: "Envisager un découpage ; relire par morceaux.",
                                 excerpt: "", inTests: inTests, contentHash: "long-file"))
     }
-    return (findings, suppressed, total, allowed, muted)
+    return (findings, suppressed, total, allowed, muted, skippedBlocks)
 }
 
 // MARK: - Rendu texte
@@ -1667,7 +1695,11 @@ struct SkippedPath {
 
 /// Fichiers .swift à analyser. Un lien n'est jamais suivi hors de la racine `rootURL` (déjà canonique).
 func collectSwiftFiles(rootURL: URL, isDirectory: Bool) -> (files: [URL], skipped: [SkippedPath]) {
-    guard isDirectory else { return ([rootURL], []) }
+    guard isDirectory else {
+        // Un tube nommé ou un fichier spécial ferait attendre la lecture indéfiniment.
+        let regular = (try? rootURL.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+        return regular ? ([rootURL], []) : ([], [SkippedPath(path: rootURL.lastPathComponent, reason: "fichier spécial")])
+    }
     var files: [URL] = []
     var skipped: [SkippedPath] = []
     let root = canonicalPath(rootURL.path)
@@ -1869,8 +1901,36 @@ func printGitState(root: String, timeout: Double) -> Int32 {
 // s'exécuterait pendant les tests. Deux protections : des variables héritées par tout git lancé ensuite, calculées sur
 // les dépôts connus d'avance, et un « git » placé en tête du PATH qui revérifie le dépôt visé à chaque appel.
 
+/// Clés de configuration qui font exécuter une commande à git, et la valeur INERTE qui les remplace pendant les tests
+/// (une valeur vide ferait échouer git, sauf pour « credential.helper » où elle vide la liste). Table UNIQUE : elle sert à
+/// la détection (--git-state), aux variables héritées par xcodebuild et au faux « git » (qui en reçoit le motif et les cas).
+/// `pattern` : expression de « git config --get-regexp » ; `glob` : le même ensemble pour « case » en sh ; `value` : valeur inerte.
+let inertGitKeys: [(pattern: String, glob: String, value: String)] = [
+    (#"^diff\.external$|^diff\..*\.command$"#, "diff.external|diff.*.command", "true"),
+    (#"^diff\..*\.textconv$"#, "diff.*.textconv", "cat"),
+    (#"^gpg\.(.*\.)?program$"#, "gpg.program|gpg.*.program", "false"),                  // git log --show-signature, verify-commit
+    (#"^core\.(sshcommand|askpass|gitproxy)$"#, "core.sshcommand|core.askpass|core.gitproxy", "false"),
+    (#"^credential\.(.*\.)?helper$"#, "credential.helper|credential.*.helper", ""),
+    (#"^(core\.pager|pager\..*)$"#, "core.pager|pager.*", "cat"),
+    (#"^(core|sequence)\.editor$"#, "core.editor|sequence.editor", "true"),
+    (#"^merge\..*\.driver$"#, "merge.*.driver", "false"),
+    (#"^(difftool|mergetool)\..*\.(cmd|path)$"#, "difftool.*.cmd|difftool.*.path|mergetool.*.cmd|mergetool.*.path", "false"),
+    (#"^submodule\..*\.update$"#, "submodule.*.update", "none"),
+    (#"^protocol\.ext\.allow$"#, "protocol.ext.allow", "never")
+]
+
+/// Valeur inerte d'une clé de la table ; nil si la clé n'en fait pas partie.
+func inertValue(forKey key: String) -> String? {
+    for entry in inertGitKeys {
+        guard let regex = try? NSRegularExpression(pattern: entry.pattern) else { continue }
+        if regex.firstMatch(in: key, options: [], range: NSRange(location: 0, length: key.utf16.count)) != nil { return entry.value }
+    }
+    return nil
+}
+
 /// Clés d'une configuration de dépôt capables d'exécuter du code.
-let riskyKeyPattern = #"^(filter|hook|include|includeif)\.|fsmonitor|hookspath|textconv|external|\.command$"#
+let riskyKeyPattern = #"^(filter|hook|include|includeif)\.|fsmonitor|hookspath|textconv|external|\.command$|"#
+    + inertGitKeys.map { $0.pattern }.joined(separator: "|")
 /// Hooks que git peut lancer en simple lecture.
 let readHook = "hooks/post-index-change"
 
@@ -1941,8 +2001,9 @@ let gitGuardScript = #"""
 #!/bin/sh
 # Placé par audit-helper pendant les tests : neutralise ce que le dépôt visé peut faire exécuter, puis lance le vrai git.
 real=@GIT@
-dir=.; repo=; wanted=
+dir=.; repo=; wanted=; position=0; subcommand=; subposition=0
 for a in "$@"; do
+    position=$((position + 1))
     case $wanted in
         -C) case $a in /*) dir=$a ;; *) dir=$dir/$a ;; esac; wanted=; continue ;;
         --git-dir) repo=$a; wanted=; continue ;;
@@ -1952,11 +2013,12 @@ for a in "$@"; do
         -C|-c|--git-dir|--work-tree|--namespace|--config-env) wanted=$a ;;
         --git-dir=*) repo=${a#--git-dir=} ;;
         -*) ;;
-        *) break ;;
+        *) subcommand=$a; subposition=$position; break ;;
     esac
 done
+unset GIT_EXTERNAL_DIFF
 ask() { (cd "$dir" 2>/dev/null && "$real" ${repo:+"--git-dir=$repo"} "$@" 2>/dev/null); }
-keys=$(ask config --includes --show-scope --name-only --get-regexp '^(filter|hook)\.|^core\.(fsmonitor|hookspath)$' |
+keys=$(ask config --includes --show-scope --name-only --get-regexp '^(filter|hook)\.|^core\.(fsmonitor|hookspath)$|@KEYS@' |
        awk -F '\t' '$1 == "local" || $1 == "worktree" { print $2 }')
 hook=$(ask rev-parse --git-path hooks/post-index-change)
 case $hook in ''|/*) ;; *) hook=$dir/$hook ;; esac
@@ -1969,11 +2031,22 @@ if [ -n "$keys" ] || { [ -f "$hook" ] && [ -x "$hook" ]; }; then
         case $key in
             filter.*) name=${key%.*}; put "$name.clean" ''; put "$name.smudge" ''; put "$name.process" ''; put "$name.required" false ;;
             hook.*) put "${key%.*}.enabled" false ;;
+@CASES@
         esac
     done <<END
 $keys
 END
     export GIT_CONFIG_COUNT="$n"
+    # Une valeur vide ferait échouer git : on pose des commandes inertes, et on interdit aussi ces mécanismes en option.
+    case $subcommand in
+        diff|log|show|whatchanged|format-patch)
+            total=$#; i=0
+            for a in "$@"; do
+                i=$((i + 1)); set -- "$@" "$a"
+                [ "$i" -eq "$subposition" ] && set -- "$@" --no-ext-diff --no-textconv
+            done
+            shift "$total" ;;
+    esac
 fi
 exec "$real" "$@"
 """#
@@ -1985,6 +2058,7 @@ func buildEnvironment(base: [String: String]?, folder: String,
     var pairs: [(String, String)] = [("core.fsmonitor", "false")]      // simple accélérateur : sans effet sur les résultats
     if !risky.isEmpty { pairs.append(("core.hooksPath", "/dev/null")) }
     for key in Set(risky.flatMap { $0.settings }).sorted() {
+        if let inert = inertValue(forKey: key) { pairs.append((key, inert)); continue }   // table inertGitKeys
         guard let first = key.firstIndex(of: "."), let last = key.lastIndex(of: "."), first < last else { continue }
         let section = String(key[..<last])
         if key.hasPrefix("filter.") {
@@ -1993,6 +2067,7 @@ func buildEnvironment(base: [String: String]?, folder: String,
             pairs.append((section + ".enabled", "false"))
         }
     }
+    environment["GIT_EXTERNAL_DIFF"] = nil
     var count = Int(environment["GIT_CONFIG_COUNT"] ?? "") ?? 0
     for (key, value) in pairs {
         environment["GIT_CONFIG_KEY_\(count)"] = key
@@ -2006,7 +2081,11 @@ func buildEnvironment(base: [String: String]?, folder: String,
     guard let real = path.split(separator: ":").map({ $0 + "/git" }).first(where: { fm.isExecutableFile(atPath: $0) })
     else { return environment }                                        // pas de git : rien à intercepter
     let quoted = "'" + real.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    let script = gitGuardScript.replacingOccurrences(of: "@GIT@", with: quoted) + "\n"
+    let keyPattern = inertGitKeys.map { $0.pattern }.joined(separator: "|")
+    let cases = inertGitKeys.map { "            \($0.glob)) put \"$key\" '\($0.value)' ;;" }.joined(separator: "\n")
+    let script = gitGuardScript.replacingOccurrences(of: "@GIT@", with: quoted)
+        .replacingOccurrences(of: "@KEYS@", with: keyPattern)
+        .replacingOccurrences(of: "@CASES@", with: cases) + "\n"
     do {
         try script.write(toFile: folder + "/git", atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder + "/git")
@@ -2019,12 +2098,29 @@ func buildEnvironment(base: [String: String]?, folder: String,
 
 // MARK: - Bac à sable pour les tests
 
+/// Texte d'un fichier ORDINAIRE de 8 Mo au plus ; nil sinon. Ouverture sans blocage : un tube nommé ou un fichier spécial
+/// nommé « x.swift » ferait attendre indéfiniment un `String(contentsOfFile:)`.
+func readRegularFile(_ path: String) -> String? {
+    let descriptor = open(path, O_RDONLY | O_NONBLOCK)
+    guard descriptor >= 0 else { return nil }
+    var info = stat()
+    guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_size <= 8_000_000 else {
+        close(descriptor)
+        return nil
+    }
+    let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    guard let data = try? handle.readToEnd() else { return nil }
+    return String(data: data, encoding: .utf8)
+}
+
 /// Fichiers qui appellent le trousseau, dépendances et paquets locaux compris. Sous le bac à sable il est illisible :
 /// macOS propose alors à l'utilisateur de le RÉINITIALISER, ce qui lui ferait perdre ses mots de passe enregistrés.
-func keychainUsers(root: String, timeout: Double) -> [String] {
+/// `unread` : fichiers source que la détection n'a pas pu lire (illisibles, spéciaux ou de plus de 8 Mo) : à signaler.
+func keychainUsers(root: String, timeout: Double) -> (users: [String], unread: [String]) {
     let call = rx(#"\bSecItem(Add|CopyMatching|Update|Delete)\b|\bSecKeychain|\bkSecClass|\bSecIdentity|\bSecKeyCreate|\bURLCredentialStorage\b|credential-osxkeychain|/usr/bin/security\b"#)
     var queue = [root] + gitFolders(root: root).filter { !$0.hasPrefix(root + "/") && $0 != root }
     var found: [String] = []
+    var unread: [String] = []
     while let folder = queue.popLast() {
         guard let walker = FileManager.default.enumerator(atPath: folder) else { continue }
         while let relative = walker.nextObject() as? String {
@@ -2035,14 +2131,13 @@ func keychainUsers(root: String, timeout: Double) -> [String] {
                 queue.append(path + "/checkouts")
                 continue
             }
-            guard ["swift", "m", "mm", "c"].contains((name as NSString).pathExtension),
-                  let text = try? String(contentsOfFile: path, encoding: .utf8),
-                  call.firstMatch(in: text, options: [], range: NSRange(location: 0, length: text.utf16.count)) != nil
-            else { continue }
-            found.append(path.hasPrefix(root + "/") ? String(path.dropFirst(root.count + 1)) : path)
+            guard ["swift", "m", "mm", "c"].contains((name as NSString).pathExtension) else { continue }
+            let shown = path.hasPrefix(root + "/") ? String(path.dropFirst(root.count + 1)) : path
+            guard let text = readRegularFile(path) else { unread.append(shown); continue }
+            if call.firstMatch(in: text, options: [], range: NSRange(location: 0, length: text.utf16.count)) != nil { found.append(shown) }
         }
     }
-    return found.sorted()
+    return (found.sorted(), unread.sorted())
 }
 
 struct Sandbox {
@@ -2064,12 +2159,14 @@ func scrubbedEnvironment() -> [String: String] {
 
 /// Réduit ce que peut faire le code testé. Ce n'est pas une frontière de sécurité : pour du code hostile, une machine virtuelle.
 /// nil si aucun bac à sable n'est disponible : mieux vaut alors ne rien exécuter.
-func makeSandbox(root: String) -> Sandbox? {
+/// `guardFolder` : dossier du faux « git » ; le profil le rend NON inscriptible, sinon le code testé pourrait le remplacer
+/// (le temporaire de l'utilisateur est autorisé en écriture) puis appeler le vrai git.
+func makeSandbox(root: String, guardFolder: String) -> Sandbox? {
     let home = canonicalPath(NSHomeDirectory())
     let temporary = canonicalPath(NSTemporaryDirectory()) + "/audit-helper-sandbox-" + UUID().uuidString
     var userTemp = canonicalPath(NSTemporaryDirectory())
     if userTemp.contains("/var/folders/") { userTemp = (userTemp as NSString).deletingLastPathComponent }   // « T » et « C »
-    guard ![root, home, temporary].contains(where: { $0.contains("\"") || $0.contains("\\") }),
+    guard ![root, home, temporary, guardFolder].contains(where: { $0.contains("\"") || $0.contains("\\") }),
           FileManager.default.isExecutableFile(atPath: "/usr/bin/sandbox-exec"),
           (try? FileManager.default.createDirectory(atPath: temporary, withIntermediateDirectories: true)) != nil else { return nil }
 
@@ -2092,6 +2189,7 @@ func makeSandbox(root: String) -> Sandbox? {
     (allow file-write* (subpath "/dev") (subpath "\(userTemp)") (subpath "\(temporary)"))
     (deny file-write* (subpath "\(home)") (subpath "\(root)"))
     (allow file-write* (subpath "\(root)/.build") (literal "\(root)/Package.resolved"))
+    (deny file-write* (subpath "\(guardFolder)"))
     (deny file-read-data \(secrets))
     \(ownSources)
     (deny appleevent-send)
@@ -2336,6 +2434,63 @@ func selfTestEngine(rules: [Rule], precise: Bool) -> (checked: Int, problems: [S
     _ = try? "x".write(toFile: tree + "/checkouts/C.swift", atomically: true, encoding: .utf8)
     check(collectSwiftFiles(rootURL: URL(fileURLWithPath: tree), isDirectory: true).files.count == 1, "collecte : dossier « checkouts »")
 
+    // Préfiltre : chaque entrée de ruleNeedles désigne une règle existante, et chaque règle l'a reçu en entier.
+    let ruleIds = Set(rules.map { $0.id })
+    let orphans = ruleNeedles.keys.filter { !ruleIds.contains($0) }.sorted()
+    check(orphans.isEmpty, "préfiltre : règle(s) inconnue(s) dans ruleNeedles : \(orphans.joined(separator: ", "))")
+    let unfiltered = rules.filter { ruleNeedles[$0.id] != nil && $0.needles.count != ruleNeedles[$0.id]?.count }.map { $0.id }
+    check(unfiltered.isEmpty, "préfiltre : aiguilles non transmises : \(unfiltered.joined(separator: ", "))")
+
+    // Clés git à neutraliser : chaque motif compile, la table donne la bonne valeur, et la détection les voit toutes.
+    check(inertGitKeys.allSatisfy { (try? NSRegularExpression(pattern: $0.pattern)) != nil }, "git : motifs de la table inertGitKeys valides")
+    let sampleKeys: [(String, String?)] = [
+        ("gpg.program", "false"), ("gpg.ssh.program", "false"), ("core.sshcommand", "false"), ("credential.helper", ""),
+        ("credential.https://x.y.helper", ""), ("merge.m.driver", "false"), ("diff.external", "true"), ("diff.d.textconv", "cat"),
+        ("submodule.s.update", "none"), ("core.pager", "cat"), ("protocol.ext.allow", "never"), ("user.name", nil), ("core.bare", nil)
+    ]
+    let wrongKeys = sampleKeys.filter { inertValue(forKey: $0.0) != $0.1 }.map { $0.0 }
+    check(wrongKeys.isEmpty, "git : valeur inerte erronée pour \(wrongKeys.joined(separator: ", "))")
+    if let detect = try? NSRegularExpression(pattern: riskyKeyPattern) {
+        let missed = sampleKeys.filter { $0.1 != nil && detect.firstMatch(in: $0.0, options: [], range: NSRange(location: 0, length: $0.0.utf16.count)) == nil }.map { $0.0 }
+        check(missed.isEmpty, "git : clés non détectées par --git-state : \(missed.joined(separator: ", "))")
+    }
+
+    // « a!=b » n'est PAS une comparaison : le compilateur lit « a! = b » (« cannot assign through '!' »). Les fixtures le couvrent ;
+    // ici, la vraie comparaison avec espaces ne doit rien signaler.
+    check(analyse(text: "if a != b { }\nif a !== b { }", relativePath: "N.swift").filter { $0.rule == "force-unwrap" }.isEmpty,
+          "force-unwrap : « a != b » et « a !== b » ne sont pas signalés")
+
+    // Lecture : un tube nommé ne bloque pas, un fichier ordinaire est lu.
+    let pipePath = tree + "/tube.swift"
+    if mkfifo(pipePath, 0o600) == 0 {
+        let started = Date()
+        check(readRegularFile(pipePath) == nil && Date().timeIntervalSince(started) < 3, "lecture : un tube nommé est refusé sans attendre")
+    }
+    check(readRegularFile(tree + "/checkouts/C.swift") == "x", "lecture : un fichier ordinaire est lu")
+    let fifoRoot = collectSwiftFiles(rootURL: URL(fileURLWithPath: pipePath), isDirectory: false)
+    check(fifoRoot.files.isEmpty && fifoRoot.skipped.count == 1, "collecte : un fichier racine spécial est signalé, pas lu")
+
+    // Processus : ps répond, et l'arbre des descendants se lit.
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    child.arguments = ["5"]
+    if (try? child.run()) != nil {
+        check(descendants(of: getpid()).contains(child.processIdentifier), "processus : descendants() retrouve un enfant")
+        child.terminate()
+        child.waitUntilExit()
+    }
+
+    // Bloc trop long : le saut est signalé au lieu d'être silencieux.
+    var cut = false
+    let longBody = ["func a() {"] + Array(repeating: "x", count: 400) + ["}"]
+    check(blockRange(longBody, from: 0, firstLineText: longBody[0], openWithin: 0, tooLong: &cut) == nil && cut, "bloc de plus de 300 lignes : saut signalé")
+    cut = false
+    check(blockRange(["func a() {", "}"], from: 0, firstLineText: "func a() {", openWithin: 0, tooLong: &cut) != nil && !cut, "bloc court : pas de signalement")
+
+    // Secret dans un argument de commande : jamais recopié dans le rapport.
+    let masked = runCommand("echo", ["password = \"FICTIF-argument\""], cwd: nil, timeout: 5)
+    check(!masked.command.contains("FICTIF"), "commande : un secret en argument est masqué")
+
     // Configuration : liste blanche de force-unwrap, vérifiée sur les arguments.
     let unwraps = [
         "let a = URL(string: \"https://exemple.fr\")!",
@@ -2528,6 +2683,7 @@ func runAudit(_ argv: [String]) -> Int32 {
     var excluded = 0
     var filteredByConfig = 0
     var allowedByConfig = 0
+    var skippedBlocks = 0
     var findings: [Finding] = []
     var unreadable: [String] = []
     var suppressed = 0
@@ -2598,6 +2754,7 @@ func runAudit(_ argv: [String]) -> Int32 {
         result.findings = configured.kept
         filteredByConfig += configured.dropped
         allowedByConfig += result.allowed
+        skippedBlocks += result.skippedBlocks
         // Un fichier avec un constat high n'est pas mémorisé : il sera ré-analysé tant que le défaut existe.
         if !result.findings.contains(where: { $0.severity == .high }) { newManifest.files[relative] = hash }
         var kept: [Finding] = []
@@ -2687,6 +2844,9 @@ func runAudit(_ argv: [String]) -> Int32 {
     if options.config != nil {
         notes.append("Configuration : \(excluded) fichier(s) exclu(s), \(filteredByConfig) constat(s) désactivé(s) ou sous le seuil, \(allowedByConfig) force unwrap autorisé(s) (arguments littéraux).")
     }
+    if skippedBlocks > 0 {
+        notes.append("\(skippedBlocks) bloc(s) de plus de 300 lignes n'ont pas été contrôlés (test-without-assertion, racy-shared-mutation) : à relire à la main.")
+    }
     if let warning = incrementalWarning {
         notes.append(warning)
         FileHandle.standardError.write(Data((warning + "\n").utf8))
@@ -2712,10 +2872,12 @@ func runAudit(_ argv: [String]) -> Int32 {
             let hasPackage = top.contains("Package.swift")
             let xcodeItems = top.filter { $0.hasSuffix(".xcworkspace") || $0.hasSuffix(".xcodeproj") }.sorted()
 
-            let sandbox = options.sandbox && hasPackage ? makeSandbox(root: rootPath) : nil
-            let guardFolder = sandbox?.temporary ?? canonicalPath(NSTemporaryDirectory()) + "/audit-helper-git-" + UUID().uuidString
+            // Le faux « git » vit dans son propre dossier, jamais dans celui que le profil laisse inscriptible.
+            let guardFolder = canonicalPath(NSTemporaryDirectory()) + "/audit-helper-git-" + UUID().uuidString
             _ = try? fm.createDirectory(atPath: guardFolder, withIntermediateDirectories: true)
             defer { _ = try? fm.removeItem(atPath: guardFolder) }
+            let sandbox = options.sandbox && hasPackage ? makeSandbox(root: rootPath, guardFolder: guardFolder) : nil
+            defer { if let temporary = sandbox?.temporary { _ = try? fm.removeItem(atPath: temporary) } }
             let risky = riskyRepositories(root: rootPath, timeout: options.timeout)
             let environment = buildEnvironment(base: sandbox?.environment, folder: guardFolder, risky: risky)
             if !risky.isEmpty {
@@ -2751,7 +2913,12 @@ func runAudit(_ argv: [String]) -> Int32 {
                 if let active = sandbox { notes.append(active.note) }
                 let build = swift(["build"])
                 commands.append(build)
-                let keychain = keychainUsers(root: rootPath, timeout: options.timeout)
+                let scanned = keychainUsers(root: rootPath, timeout: options.timeout)
+                let keychain = scanned.users
+                if !scanned.unread.isEmpty {
+                    let names = scanned.unread.prefix(5).joined(separator: ", ") + (scanned.unread.count > 5 ? "…" : "")
+                    notes.append("ATTENTION : \(scanned.unread.count) fichier(s) source(s) non lus par la détection du trousseau (illisibles, spéciaux ou de plus de 8 Mo : \(names)) : un appel au trousseau pourrait y échapper.")
+                }
                 let shown = keychain.prefix(5).joined(separator: ", ") + (keychain.count > 5 ? "…" : "")
                 if sandbox != nil && !keychain.isEmpty {
                     notes.append("ATTENTION : ce code appelle le trousseau (\(shown)). Sous bac à sable, macOS proposerait de le réinitialiser : tests NON lancés. Sans --sandbox ils agiraient sur le vrai trousseau : accord explicite de l'utilisateur nécessaire.")

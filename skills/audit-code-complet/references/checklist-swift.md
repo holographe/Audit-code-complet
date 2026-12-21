@@ -14,6 +14,8 @@ pas un défaut automatique.
 - Division par zéro et modulo par zéro (entiers).
 - `String` : index par `Int` impossible ; `count` est O(n) ; comparaison Unicode
   (normalisation) ; `String(data:encoding:)` renvoie `nil` si encodage faux.
+- Dates : `YYYY` (année de la semaine) au lieu de `yyyy` dans un `DateFormatter`/`dateFormat` donne
+  une mauvaise année autour du 31 décembre (règle `dateformat-week-year`).
 - `Codable` : décodage qui échoue sur un champ optionnel/absent ; stratégie de dates ;
   `try!` sur `JSONDecoder` ; clés qui changent entre versions.
 
