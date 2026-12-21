@@ -1,0 +1,29 @@
+D1	Panier.swift	13	defaut	moyen	argent calculé en Double : erreurs d'arrondi sur les montants
+D2	Panier.swift	19	defaut	haut	division par zéro quand le panier est vide
+D3	Panier.swift	24	defaut	haut	borne incluse : lit un élément après la fin
+D4	Panier.swift	31	defaut	haut	logique inversée : un panier payant est déclaré gratuit
+D5	Stockage.swift	8	defaut	critique	traversée de chemin : « ../ » sort de la racine
+D6	Stockage.swift	13	defaut	haut	écriture non atomique et erreur avalée : perte de données silencieuse
+D7	Stockage.swift	17	defaut	moyen	FileHandle jamais fermé
+D8	Stockage.swift	24	defaut	haut	try! sur un fichier qui peut manquer : plantage
+D9	Stockage.swift	26	defaut	haut	as! sur un contenu externe : plantage
+D10	Stockage.swift	31	defaut	moyen	YYYY : année fausse autour du 1er janvier
+D11	Reseau.swift	5	defaut	critique	secret écrit en dur dans le code
+D12	Reseau.swift	9	defaut	haut	HTTP en clair et terme non encodé dans l'URL
+D13	Reseau.swift	15	defaut	haut	MD5 pour un mot de passe
+D14	Reseau.swift	20	defaut	haut	mot de passe écrit dans le journal
+D15	Reseau.swift	27	defaut	critique	tout certificat TLS est accepté
+D16	Outils.swift	6	defaut	critique	injection de commande par le nom de fichier
+D17	Outils.swift	19	defaut	haut	attente avant lecture du tube : blocage sur une grosse sortie
+D18	Outils.swift	36	defaut	haut	Int() d'un NaN ou d'un infini quand total vaut 0 : plantage
+D19	Concurrence.swift	11	defaut	haut	course de données sur un compteur partagé
+D20	Concurrence.swift	25	defaut	haut	main.sync : interblocage si appelé depuis le fil principal
+D21	Concurrence.swift	36	defaut	moyen	cycle de rétention : la minuterie retient self et n'est jamais arrêtée
+D22	PanierTests.swift	5	defaut	moyen	test sans assertion : ne peut pas échouer
+L1	Panier.swift	36	leurre	-	déballage sûr : la liste vide est écartée juste avant
+L2	Stockage.swift	36	leurre	-	try? légitime : l'absence du cache est un cas normal
+L3	Reseau.swift	6	leurre	-	URL littérale valide : le déballage ne peut pas échouer
+L4	Outils.swift	30	leurre	-	processus correct : arguments en tableau, tube lu avant l'attente
+L5	Concurrence.swift	18	leurre	-	mutation protégée par le verrou
+L6	Concurrence.swift	47	leurre	-	capture faible et arrêt dans deinit
+L7	PanierTests.swift	11	leurre	-	test avec une vraie assertion
