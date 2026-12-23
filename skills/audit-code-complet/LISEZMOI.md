@@ -1,24 +1,25 @@
-# audit-code-complet 4.2.1 — macOS
+# audit-code-complet 5.1.0 — macOS
 
 Skill d'audit de code pour Claude Code et Vibe : état de départ, revue, preuve de chaque défaut, correction avec accord,
-rapport avec niveau de confiance. Le déroulé complet est dans `SKILL.md`, l'historique dans `CHANGELOG.md`.
+rapport avec niveau de confiance, idées pour la suite, et sur demande une boucle d'amélioration jugée de façon indépendante et construite avec vous. Le déroulé complet est dans `SKILL.md`, l'historique dans `CHANGELOG.md`.
 
 **Il faut** : macOS, `git`, et pour les projets Swift la chaîne Swift (Xcode ou outils en ligne de commande).
 `swiftlint` est facultatif.
 
 ## Installer
 
-Depuis le dossier qui contient `skills/audit-code-complet/` (le dossier existant est remplacé) :
+Depuis le dossier qui contient `audit-code-complet/` (le dossier existant est remplacé) :
 
 ```sh
 # Claude Code
-rm -rf ~/.claude/skills/audit-code-complet && mkdir -p ~/.claude/skills && cp -R skills/audit-code-complet ~/.claude/skills/
+rm -rf ~/.claude/skills/audit-code-complet && mkdir -p ~/.claude/skills && cp -R audit-code-complet ~/.claude/skills/
 # Vibe
-rm -rf ~/.vibe/skills/audit-code-complet && mkdir -p ~/.vibe/skills && cp -R skills/audit-code-complet ~/.vibe/skills/
+rm -rf ~/.vibe/skills/audit-code-complet && mkdir -p ~/.vibe/skills && cp -R audit-code-complet ~/.vibe/skills/
 ```
 
-Ouvrir ensuite une nouvelle session. L'historique est dans le dépôt GitHub (`git log` du dépôt cloné) ; la copie installée
-n'a pas de `.git` et fonctionne sans. Vérifier l'installation avec `audit-helper --version` après compilation.
+Ouvrir ensuite une nouvelle session. Le dossier contient son historique git (`git log`) à condition d'être copié en
+entier, `.git` compris (`cp -R` le fait). Une copie faite sans `.git` (archive, synchronisation) fonctionne mais n'a
+pas d'historique : il reste dans le dépôt d'origine. Vérifier l'installation avec `audit-helper --version` après compilation.
 
 ## Vérifier
 

@@ -4,7 +4,7 @@ import SwiftSyntax
 import SwiftParser
 #endif
 
-// audit-helper.swift — v4.2.1 — script auxiliaire du skill « audit-code-complet »
+// audit-helper.swift — v5.1.0 — script auxiliaire du skill « audit-code-complet »
 //
 // Rôle : produire des PISTES de revue (pas des preuves) et lancer build/tests/lint
 // de façon sûre, avec une sortie structurée (JSON par défaut, ou --text).
@@ -41,6 +41,7 @@ import SwiftParser
 //   --sandbox            avec --tests (paquets SwiftPM) : réseau coupé, écritures limitées, secrets illisibles
 //   --no-syntax          analyse par expressions régulières même si l'arbre syntaxique est disponible
 //   --score REP RAPPORT  note un rapport d'audit contre les réponses d'un banc de défauts plantés
+//   --semantic-map CARTE compare l'idée de l'utilisateur et le projet (format : references/boucle-amelioration.md)
 //   --version            version et mode d'analyse
 //   --selftest DOSSIER   vérifie les règles sur des fichiers annotés « // expect: id1, id2 » (sans auditer de projet)
 //   --help               affiche cette aide
@@ -57,7 +58,7 @@ import SwiftParser
 // chaînes, arbre syntaxique pour quatre règles). Faux positifs ET faux négatifs possibles.
 // Un rapport vide ne prouve pas l'absence de défaut.
 
-let toolVersion = "4.2.1"
+let toolVersion = "5.1.0"
 
 // MARK: - Modèles
 
@@ -209,6 +210,7 @@ struct Options {
     var sandbox = false
     var noSyntax = false
     var score: (answers: String, report: String)? = nil
+    var semanticMap: String? = nil
 }
 
 // MARK: - Utilitaires
@@ -221,6 +223,7 @@ Usage : audit-helper <dossier-ou-fichier.swift> [--tests] [--scheme NOM] [--sani
                      [--sandbox] [--no-syntax]
        audit-helper <dossier> --git-state
        audit-helper --score <reponses.tsv> <rapport>
+       audit-helper --semantic-map <carte.tsv>
        audit-helper --selftest <dossier-de-fixtures> [--no-syntax]
        audit-helper --version
 """
@@ -274,6 +277,7 @@ func parseOptions(_ argv: [String]) -> Options {
         case "--score":
             let answers = value(for: arg)
             options.score = (answers, value(for: arg))
+        case "--semantic-map": options.semanticMap = value(for: arg)
         case "--version":
             print("audit-helper \(toolVersion) (analyse : \(syntaxAvailable ? "arbre syntaxique" : "expressions régulières"))")
             exit(0)
@@ -302,7 +306,7 @@ func parseOptions(_ argv: [String]) -> Options {
         index += 1
     }
 
-    if options.root.isEmpty && options.selftest == nil && options.score == nil { fail(usage) }
+    if options.root.isEmpty && options.selftest == nil && options.score == nil && options.semanticMap == nil { fail(usage) }
     if options.sandbox && !options.tests { fail("--sandbox exige --tests.") }
     if options.changedLines && options.changedSince == nil {
         fail("--changed-lines exige --changed-since REF.")
@@ -1269,6 +1273,257 @@ func runScore(answers: String, report: String) -> Int32 {
     print("Citations hors banc : \(score.other) (à relire : vrais défauts non prévus ou faux positifs)")
     for entry in score.missed { print("  RATÉ    \(entry)") }
     for entry in score.decoysCited { print("  LEURRE  \(entry)") }
+    return 0
+}
+
+// MARK: - Carte sémantique : l'idée de l'utilisateur comparée au projet
+
+/// Une relation entre deux concepts. `wanted` et `wish` viennent de l'utilisateur, `readings` et `seen` de lectures du projet.
+struct SemanticLink {
+    let a, b, wanted: String
+    /// L'importance a été supposée par l'agent (« essentiel? ») : à faire confirmer.
+    let assumed: Bool
+    /// Une valeur par lecture indépendante, dans le même ordre sur toute la carte.
+    let readings: [String]
+    let wish, seen: String
+    /// Ce que montre le projet ; « ? » dès que deux lectures se contredisent.
+    var project: String { return Set(readings).count == 1 ? readings[0] : "?" }
+    func involves(_ concept: String) -> Bool { return a == concept || b == concept }
+}
+
+struct SemanticMap {
+    var links: [SemanticLink] = []
+    var concepts: [String] = []
+    /// Relations d'un concept piège (« !Nom ») : elles ne servent qu'à éprouver les lecteurs.
+    var decoys: [SemanticLink] = []
+    var error: String? = nil
+}
+
+/// Lignes de 5 ou 6 colonnes séparées par des tabulations ; « # » : commentaire.
+/// concept A, concept B, voulu, projet (une ou plusieurs lectures séparées par « / »), lien voulu, lien constaté.
+func parseSemanticMap(_ text: String) -> SemanticMap {
+    var map = SemanticMap()
+    var spelling: [String: String] = [:]
+    var seen: Set<[String]> = []
+    func failure(_ index: Int, _ message: String) -> SemanticMap { return SemanticMap(error: "ligne \(index + 1) : \(message)") }
+    for (index, row) in splitLines(text).enumerated() {
+        let trimmed = row.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty { continue }
+        if trimmed.hasPrefix("#") {
+            // « #tag » suivi de colonnes serait un concept pris pour un commentaire : un manque disparaîtrait sans bruit.
+            if trimmed == "#" || trimmed.hasPrefix("# ") || !trimmed.contains("\t") { continue }
+            return failure(index, "commentaire ou concept ? Un commentaire s'écrit « # » suivi d'une espace ; un concept ne commence pas par « # »")
+        }
+        let cells = row.split(separator: "\t", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard cells.count == 5 || cells.count == 6 else {
+            return failure(index, "5 ou 6 colonnes séparées par des tabulations attendues, \(cells.count) lue(s)")
+        }
+        guard !cells[0].isEmpty, !cells[1].isEmpty, cells[0] != cells[1] else { return failure(index, "deux concepts différents attendus") }
+        for name in cells[0...1] {
+            let key = name.folding(options: [.caseInsensitive, .widthInsensitive, .diacriticInsensitive], locale: nil)
+                .split(whereSeparator: { $0.isWhitespace || "'’‘-‐‑–_".contains($0) }).joined(separator: " ")
+            if let known = spelling[key], known != name { return failure(index, "« \(name) » et « \(known) » : une seule écriture par concept") }
+            spelling[key] = name
+        }
+        let marked = cells[2] == "essentiel?" || cells[2] == "utile?"
+        let wanted = marked ? String(cells[2].dropLast()) : cells[2]
+        // Carte de la 5.0 : la 5e colonne était une « source », citation, fichier:ligne ou mention « importance supposée ».
+        let old = cells.count == 5
+        let assumed = marked || (old && (wanted == "essentiel" || wanted == "utile") && cells[4].localizedCaseInsensitiveContains("importance supposée"))
+        let isPlace = old && cells[4].range(of: "[^ :]+\\.[A-Za-z]+:[0-9]+", options: .regularExpression) != nil
+        guard ["essentiel", "utile", "non", "?"].contains(wanted) else {
+            return failure(index, "voulu = essentiel, utile, non ou ? (essentiel? ou utile? si l'importance est supposée)")
+        }
+        let readings = cells[3].split(separator: "/", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard readings.allSatisfy({ ["présent", "partiel", "absent", "?"].contains($0) }) else {
+            return failure(index, "projet = présent, partiel, absent ou ? (plusieurs lectures : présent/absent)")
+        }
+        guard seen.insert([cells[0], cells[1]].sorted()).inserted else { return failure(index, "relation déjà décrite") }
+        let link = SemanticLink(a: cells[0], b: cells[1], wanted: wanted, assumed: assumed, readings: readings,
+                                wish: isPlace ? "" : cells[4], seen: isPlace ? cells[4] : (old ? "" : cells[5]))
+        if cells[0...1].contains(where: { $0.hasPrefix("!") }) { map.decoys.append(link); continue }
+        for name in cells[0...1] where !map.concepts.contains(name) { map.concepts.append(name) }
+        map.links.append(link)
+    }
+    return map
+}
+
+/// Mesures déduites des seules réponses de l'utilisateur : aucune note n'est attribuée par un modèle.
+/// Le sens d'un concept tient à ses relations avec tous les autres : la lecture se fait donc concept par concept (sa
+/// « signature »), et non en additionnant des relations isolées.
+func semanticReport(_ map: SemanticMap) -> (state: String, text: String) {
+    let concepts = map.concepts
+    let allReadings = (map.links + map.decoys).map { $0.readings.count }
+    let readers = allReadings.max() ?? 1
+    let uneven = allReadings.filter { $0 < readers }.count
+    /// Une lecture qui manque est une inconnue, jamais un accord.
+    func complete(_ link: SemanticLink) -> SemanticLink {
+        let missing = Array(repeating: "?", count: readers - link.readings.count)
+        return SemanticLink(a: link.a, b: link.b, wanted: link.wanted, assumed: link.assumed, readings: link.readings + missing, wish: link.wish, seen: link.seen)
+    }
+    let links = map.links.map(complete), decoys = map.decoys.map(complete)
+    func name(_ link: SemanticLink) -> String { return "\(link.a) — \(link.b)" }
+    func detail(_ link: SemanticLink) -> String {
+        let notes = [link.wish, link.seen].filter { !$0.isEmpty }.joined(separator: " ; ")
+        return name(link) + (notes.isEmpty ? "" : " (\(notes))")
+    }
+    func isWanted(_ link: SemanticLink) -> Bool { return link.wanted == "essentiel" || link.wanted == "utile" }
+    func disagree(_ link: SemanticLink) -> Bool { return Set(link.readings).count > 1 }
+    /// Au plus `limit` lignes : une liste que personne ne lit cache ce qui compte.
+    func list(_ label: String, _ items: [String], limit: Int = 5) -> [String] {
+        let width = 19
+        let head = label + String(repeating: " ", count: max(1, width - label.count))
+        return items.prefix(limit).map { "  " + head + $0 } + (items.count > limit ? ["  (\(items.count - limit) autre(s) : voir la carte)"] : [])
+    }
+
+    var byPair: [[String]: SemanticLink] = [:]
+    for link in links { byPair[[link.a, link.b].sorted()] = link }
+    func link(_ a: String, _ b: String) -> SemanticLink? { return byPair[[a, b].sorted()] }
+    /// Un concept entièrement écarté (« pas de quarantaine ») est une seule décision, pas une par relation. Il faut un « non »
+    /// avec chacun des autres : une relation jamais abordée reste indécise.
+    let excluded = Set(concepts.filter { concept in
+        let own = links.filter { $0.involves(concept) }
+        return own.count == concepts.count - 1 && own.allSatisfy { $0.wanted == "non" }
+    })
+    let active = concepts.filter { !excluded.contains($0) }
+    let inPlay = links.filter { !excluded.contains($0.a) && !excluded.contains($0.b) }
+    let possible = active.count * (active.count - 1) / 2
+    let decided = inPlay.filter { $0.wanted != "?" }
+    let wanted = links.filter(isWanted)
+    /// Une importance supposée par l'agent ne compte pas comme essentielle tant que l'utilisateur ne l'a pas confirmée.
+    let essential = links.filter { $0.wanted == "essentiel" && !$0.assumed }
+    let extra = links.filter { $0.wanted == "non" && ($0.project == "présent" || $0.project == "partiel") }
+
+    func symbol(_ link: SemanticLink?) -> String {
+        guard let link = link else { return "·" }
+        switch (link.wanted, link.project) {
+        case ("?", "présent"): return "+"
+        case ("?", _), (_, "?"): return "?"
+        case ("non", "absent"): return "-"
+        case ("non", _): return "x"
+        case (_, "présent"): return "●"
+        case (_, "partiel"): return "◐"
+        default: return "○"
+        }
+    }
+    var out = ["Carte sémantique : \(concepts.count) concepts, \(possible) relation\(possible > 1 ? "s" : "") à décider"
+               + (excluded.isEmpty ? "" : " (écarté en entier : \(concepts.filter(excluded.contains).joined(separator: ", ")))"), ""]
+    let width = String(concepts.count).count + 1
+    func pad(_ text: String) -> String { return String(repeating: " ", count: max(0, width - text.count)) + text }
+    out.append(pad("") + concepts.indices.map { pad(String($0 + 1)) }.joined())
+    for (row, concept) in concepts.enumerated() {
+        let cells = concepts.enumerated().map { column, other in pad(row == column ? "\\" : symbol(link(concept, other))) }
+        out.append(pad(String(row + 1)) + cells.joined() + "  " + concept)
+    }
+    out.append("● voulu et présent · ◐ voulu, partiel · ○ voulu, absent · x présent mais non voulu · - écarté")
+    out.append("+ dans le projet, l'utilisateur n'en a rien dit · ? à trancher ou à vérifier · · jamais abordé")
+    out.append("")
+
+    // Les lecteurs : combien, et s'accordent-ils ?
+    let twice = map.links.filter { $0.readings.count == readers }
+    if readers < 2 {
+        out.append("Lectures du projet : une seule. Leur stabilité n'est pas mesurée : un changement d'une ou deux relations ne prouve rien.")
+    } else {
+        out.append("Lectures du projet : \(readers), en désaccord sur \(twice.filter(disagree).count) relation(s) sur \(twice.count)."
+                   + " Un progrès plus petit que ce désaccord n'est pas établi.")
+        if uneven > 0 { out.append("LECTURES INÉGALES : \(uneven) relation(s) n'ont pas été lues \(readers) fois ; la lecture manquante compte comme « ? ».") }
+    }
+    let fooled = decoys.filter { $0.readings.contains { $0 == "présent" || $0 == "partiel" } }
+    if !fooled.isEmpty { out.append("LECTURE DOUTEUSE : le concept piège est vu dans le projet (\(fooled.map(name).joined(separator: ", "))). Refaire cette lecture.") }
+    else if decoys.isEmpty { out.append("Concept piège : aucun, les lecteurs ne sont pas éprouvés.") }
+    else if decoys.contains(where: { $0.readings.contains("?") }) {
+        out.append("Concept piège : sans réponse (« ? ») sur au moins une relation, les lecteurs ne sont pas vraiment éprouvés.")
+    } else { out.append("Concept piège : écarté sur \(decoys.count) relation(s) sur \(decoys.count).") }
+    out.append("")
+
+    // Signatures : une relation n'y entre que décidée par l'utilisateur et vue de la même façon par tous les lecteurs.
+    out.append("Signature de chaque concept (ses relations avec tous les autres)")
+    var signatures: [(concept: String, known: Int, common: Int, union: Int)] = []
+    let nameWidth = active.map { $0.count }.max() ?? 0
+    for concept in active {
+        let own = decided.filter { $0.involves(concept) }
+        let sure = own.filter { $0.project != "?" }
+        let common = sure.filter { isWanted($0) && $0.project == "présent" }.count
+        let union = sure.filter { isWanted($0) || $0.project != "absent" }.count
+        signatures.append((concept, own.count, common, union))
+        out.append("  " + concept + String(repeating: " ", count: nameWidth - concept.count)
+                   + "  décidée \(own.count)/\(active.count - 1)   commune à l'idée et au projet " + (union == 0 ? "—" : "\(common)/\(union)"))
+    }
+    if let worst = signatures.filter({ $0.union > $0.common }).max(by: { ($0.union - $0.common) * $1.union < ($1.union - $1.common) * $0.union }) {
+        let far = signatures.filter { $0.union > 0 && $0.common * worst.union == worst.common * $0.union }.map { $0.concept }
+        out.append("Le plus éloigné de l'idée : \(far.joined(separator: ", "))")
+    }
+    out.append("")
+    let assumed = links.filter { $0.assumed }
+    out.append("Relations voulues et présentes : \(wanted.filter { $0.project == "présent" }.count)/\(wanted.count), dont essentielles "
+               + "\(essential.filter { $0.project == "présent" }.count)/\(essential.count)"
+               + " — sur \(decided.count) relation(s) décidée(s), \(possible - decided.count) encore indécise(s)")
+
+    out += list("MANQUE ESSENTIEL", essential.filter { $0.project == "absent" }.map(detail), limit: Int.max)
+    out += list("MANQUE", wanted.filter { $0.wanted == "utile" && $0.project == "absent" }.map(detail), limit: Int.max)
+    out += list("PARTIEL", wanted.filter { $0.project == "partiel" }.map(detail), limit: Int.max)
+    out += list("EN TROP", extra.map(detail), limit: Int.max)
+    out += list("À CONFIRMER", assumed.map { name($0) + " (importance supposée : \($0.wanted))" }, limit: Int.max)
+    out += list("À VÉRIFIER", links.filter { $0.wanted != "?" && $0.project == "?" }.map { name($0) + " (lectures : \($0.readings.joined(separator: "/")))" }, limit: Int.max)
+    for concept in active where !wanted.contains(where: { $0.involves(concept) })
+        && links.contains(where: { $0.involves(concept) && $0.wanted != "non" }) { out += list("ISOLÉ", [concept]) }
+
+    // Même lien, même sens ? Seuls des mots le disent : les deux phrases sont montrées côte à côte.
+    let worded = wanted.filter { !$0.wish.isEmpty && !$0.seen.isEmpty }
+    if !worded.isEmpty {
+        out.append("Même lien, même sens ? (à lire avec l'utilisateur)")
+        for link in worded { out.append("  \(name(link))\n      voulu    : \(link.wish)\n      constaté : \(link.seen)") }
+    }
+
+    // Questions : d'abord celles dont la réponse peut révéler un manque, donc ouvrir une construction.
+    let open = inPlay.filter { $0.wanted == "?" }
+    let useful = open.filter { $0.project != "présent" }
+    var weight: [String: Int] = [:]
+    for link in useful { weight[link.a, default: 0] += 1; weight[link.b, default: 0] += 1 }
+    let ordered = useful.enumerated().sorted { left, right in
+        let l = max(weight[left.element.a] ?? 0, weight[left.element.b] ?? 0), r = max(weight[right.element.a] ?? 0, weight[right.element.b] ?? 0)
+        return (r, left.offset) < (l, right.offset)
+    }.map { $0.element }
+    if !open.isEmpty { out.append("Questions : \(useful.count) sur \(open.count) peuvent révéler un manque") }
+    if let first = active.max(by: { (weight[$0] ?? 0) < (weight[$1] ?? 0) }), let count = weight[first], count > 1 {
+        out.append("  Commencer par le concept « \(first) » (\(count) d'entre elles)")
+    }
+    out += list("À DEMANDER", ordered.map { "\(name($0)) (\($0.readings.joined(separator: "/")))" + ($0.seen.isEmpty ? "" : " : \($0.seen)") })
+    out += list("JAMAIS DIT", open.filter { $0.project == "présent" }.map { name($0) + ($0.seen.isEmpty ? "" : " (\($0.seen))") })
+
+    // Pistes : deux concepts que l'utilisateur n'a pas rapprochés, absents du projet, mais reliés à un même troisième.
+    var neighbours: [String: Set<String>] = [:]
+    for link in wanted { neighbours[link.a, default: []].insert(link.b); neighbours[link.b, default: []].insert(link.a) }
+    var leads: [(count: Int, text: String)] = []
+    for i in active.indices {
+        for j in active.indices where j > i {
+            let known = link(active[i], active[j])
+            guard known == nil || (known?.wanted == "?" && (known?.project == "absent" || known?.project == "?")) else { continue }
+            let common = (neighbours[active[i]] ?? []).intersection(neighbours[active[j]] ?? [])
+            if !common.isEmpty { leads.append((common.count, "\(active[i]) — \(active[j]), par \(common.sorted().joined(separator: ", "))")) }
+        }
+    }
+    out += list("PISTE", leads.enumerated().sorted { ($1.element.count, $0.offset) < ($0.element.count, $1.offset) }.map { $0.element.text }, limit: Int.max)
+
+    // Un manque constaté l'emporte sur une inconnue : il est déjà prouvé.
+    let base = essential.isEmpty ? wanted : essential
+    let state: String
+    let unconfirmed = links.contains { $0.assumed && $0.wanted == "essentiel" && $0.project != "présent" }
+    if !fooled.isEmpty { state = "NON MESURÉ" }   // une lecture trompée ne prouve rien, pas même un manque
+    else if base.contains(where: { $0.project == "absent" || $0.project == "partiel" }) { state = "NON ATTEINT" }
+    else if base.isEmpty || unconfirmed || base.contains(where: { $0.project == "?" }) { state = "NON MESURÉ" }
+    else { state = "À VALIDER PAR L'UTILISATEUR" }
+    out.append("ÉTAT SÉMANTIQUE : \(state)")
+    return (state, out.joined(separator: "\n"))
+}
+
+func runSemanticMap(_ path: String) -> Int32 {
+    guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { fail("Carte illisible : \(path)") }
+    let map = parseSemanticMap(text)
+    if let error = map.error { fail("Carte invalide, \(error)") }
+    guard !map.links.isEmpty else { fail("Carte vide : \(path)") }
+    guard map.concepts.count <= 30 else { fail("\(map.concepts.count) concepts : au-delà de 30 la carte ne se lit plus d'un regard. Regrouper (5 à 9 conseillés).") }
+    print(semanticReport(map).text)
     return 0
 }
 
@@ -2409,6 +2664,59 @@ func selfTestEngine(rules: [Rule], precise: Bool) -> (checked: Int, problems: [S
                              report: "- Sources/A.swift:12 — trouvé\n- A.swift:40 RÉFUTÉ\nB.swift:5\nC.swift:1")
     check(graded?.found.count == 1 && graded?.missed.count == 1 && graded?.decoysCited.count == 1 && graded?.other == 1, "note du banc")
 
+    // Carte sémantique : états, pistes et lignes refusées.
+    func semantic(_ rows: String) -> (state: String, text: String) {
+        return semanticReport(parseSemanticMap(rows))
+    }
+    let gap = semantic("Livre\tPrêt\tessentiel\tprésent\t\nPrêt\tAmi\tessentiel\tabsent\tdit\nLivre\tPub\tnon\tprésent\t")
+    check(gap.state == "NON ATTEINT" && gap.text.contains("MANQUE ESSENTIEL   Prêt — Ami (dit)") && gap.text.contains("EN TROP            Livre — Pub")
+          && gap.text.contains("PISTE              Livre — Ami, par Prêt") && gap.text.contains("présentes : 1/2"), "carte : manque, surplus, piste")
+    let limits = semantic("A\tB\tutile\tprésent\t\nA\tRéseau\tnon\tabsent\t\nB\tRéseau\tnon\tabsent\t\nC\tRéseau\tnon\tabsent\t\nA\tC\t?\tabsent\t").text
+    check(!limits.contains("ISOLÉ              Réseau") && limits.contains("ISOLÉ              C") && limits.contains("écarté en entier : Réseau")
+          && limits.contains("3 relations à décider"), "carte : une limite voulue est une seule décision")
+    let oneNo = semantic("Livre\tPrêt\tessentiel\tprésent\t\nPrêt\tAmi\tessentiel\tprésent\t\nLivre\tAmi\tutile\tprésent\t\nLivre\tPub\tnon\tabsent\t").text
+    check(!oneNo.contains("écarté en entier") && oneNo.contains("6 relations à décider") && oneNo.contains("2 encore indécise(s)"), "carte : un seul « non » n'écarte pas un concept entier")
+    let hub = semantic(["A", "B", "C", "D", "E"].map { "Hub\t\($0)\tutile\tprésent\t" }.joined(separator: "\n")).text
+    check(hub.components(separatedBy: "PISTE ").count == 11 && !hub.contains("voir la carte"), "pistes : toutes montrées, sans quota")
+    let uneven = semantic("A\tB\tessentiel\tprésent\t\nB\tC\tutile\tprésent/présent\t\nA\t!Z\t?\tabsent\t").text
+    check(uneven.contains("LECTURES INÉGALES : 2 relation(s)"), "lectures : nombre inégal signalé")
+    let halfRead = semantic("A\tB\tessentiel\tprésent/présent\t\t\nA\tC\tessentiel\tprésent\t\t\nA\t!Z\t?\tabsent\t\t")
+    check(halfRead.state == "NON MESURÉ" && halfRead.text.contains("A — C (lectures : présent/?)") && halfRead.text.contains("pas vraiment éprouvés"), "lectures : une lecture manquante n'est pas un accord")
+    let old = semantic("A\tB\tessentiel\tabsent\timportance supposée : je prête\nA\tC\t?\tprésent\tmain.swift:12").text
+    check(old.contains("À CONFIRMER        A — B") && !old.contains("MANQUE ESSENTIEL") && old.contains("JAMAIS DIT         A — C (main.swift:12)"), "carte de la 5.0 : source comprise")
+    check(["L'ami\tB\tutile\tabsent\t\nL’ami\tC\tutile\tabsent\t", "Sous-titre\tB\tutile\tabsent\t\nSous titre\tC\tutile\tabsent\t"].allSatisfy { parseSemanticMap($0).error != nil }
+          && parseSemanticMap("C++\tC\tutile\tabsent\t").error == nil, "carte : apostrophe et trait d'union")
+    let half = semantic("A\tC\tessentiel\tprésent\t\t\nB\tC\tessentiel\tprésent\t\t\nA\tB\t?\tpartiel\t\tA copie B, z.swift:4").text
+    check(!half.contains("PISTE") && half.contains("A — B (partiel) : A copie B"), "relation à demander : ce que fait le projet est montré")
+    check(semantic("A\tB\tessentiel\tabsent\t\nC\tD\tessentiel\tabsent\t").text.contains("éloigné de l'idée : A, B, C, D"), "signature : égalités toutes nommées")
+    check(semantic("A\tB\tessentiel?\tprésent\t\nA\tC\tutile\tabsent\t").state == "NON ATTEINT"
+          && semantic("A\tB\tessentiel\tprésent\t\nA\tC\tessentiel?\tabsent\t").state == "NON MESURÉ", "importance supposée : ne cache aucun manque")
+    check(semantic("A\tB\tessentiel\tabsent\t\nA\t!Z\t?\tprésent\t").state == "NON MESURÉ"
+          && semantic("A\tB\tessentiel\tprésent\t\nA\t!Z\t?\t?/?\t").text.contains("pas vraiment éprouvés"), "concept piège : lecture trompée ou muette")
+    check(parseSemanticMap("#tag\tRecherche\tessentiel\tabsent\t").error != nil && parseSemanticMap("# A\tB\tC").error == nil && parseSemanticMap("#titre").error == nil
+          && parseSemanticMap("Étagère\tB\tutile\tabsent\t\nEtagère\tC\tutile\tabsent\t").error != nil, "carte : concept perdu ou dédoublé refusé")
+    check(semantic("A\tB\tessentiel\tprésent\t").state == "À VALIDER PAR L'UTILISATEUR", "carte : jamais atteinte sans l'utilisateur")
+    check(semantic("A\tB\t?\tprésent\t").state == "NON MESURÉ" && semantic("A\tB\tessentiel\t?\t").state == "NON MESURÉ", "carte : non mesurée")
+    check(semantic("A\tB\tessentiel\tabsent\t\nA\tC\tessentiel\t?\t").state == "NON ATTEINT"
+          && semantic("A\tB\tutile\tabsent\t\nA\tC\tutile\tabsent\t").state == "NON ATTEINT", "carte : un manque prouvé l'emporte sur une inconnue")
+    // Une carte entièrement remplie doit rester parlante : pistes, relations jamais dites, sensibilité au projet.
+    let full = "A\tB\tessentiel\tprésent\t\nB\tC\tessentiel\tprésent\t\nA\tC\t?\t"
+    check(semantic(full + "absent\t").text.contains("PISTE              A — C, par B") && semantic(full + "absent\t").text.contains("À DEMANDER         A — C"), "carte pleine : piste et question")
+    check(semantic(full + "présent\t").text.contains("JAMAIS DIT         A — C") && !semantic(full + "présent\t").text.contains("PISTE")
+          && semantic(full + "présent\t").text != semantic(full + "absent\t").text, "carte pleine : ce que fait le projet se voit")
+    let shape = { (pairs: String) -> String in semantic(pairs).text }
+    check(shape("A\tB\tutile\tabsent\t\nA\tC\tutile\tabsent\t\nB\tC\tutile\tprésent\t\nB\tD\tutile\tprésent\t").contains("éloigné de l'idée : A"), "signature : concept isolé du projet désigné")
+    let two = semantic("A\tB\tessentiel\tprésent/absent\t\nB\tC\tessentiel\tprésent/présent\t")
+    check(two.state == "NON MESURÉ" && two.text.contains("désaccord sur 1 relation(s) sur 2") && two.text.contains("À VÉRIFIER         A — B"), "lectures : un désaccord ne compte jamais comme présent")
+    check(semantic("A\tB\tessentiel\tprésent\t").text.contains("une seule") && !semantic("A\tB\tessentiel\tprésent\t").text.contains("désaccord"), "lectures : stabilité non mesurée, dit")
+    let fooled = semantic("A\tB\tessentiel\tprésent\t\nA\t!Piège\t?\tpartiel\t"), wary = semantic("A\tB\tessentiel\tprésent\t\nA\t!Piège\t?\tabsent\t")
+    check(fooled.state == "NON MESURÉ" && fooled.text.contains("LECTURE DOUTEUSE") && wary.state == "À VALIDER PAR L'UTILISATEUR" && wary.text.contains("2 concepts"), "concept piège : éprouve le lecteur, hors des comptes")
+    check(semantic("A\tB\tessentiel?\tabsent\t").text.contains("À CONFIRMER        A — B (importance supposée : essentiel)"), "importance supposée : à confirmer")
+    check(semantic("A\tB\tutile\tprésent\tA résume B\tA liste B, x.swift:3").text.contains("voulu    : A résume B\n      constaté : A liste B, x.swift:3"), "sens du lien : les deux phrases côte à côte")
+    check(["A\tB\toui\tprésent\t", "A\tA\tutile\tprésent\t", "A\tB\tutile", "A\tB\tutile\tabsent\t\nB\tA\tnon\tabsent\t", "Prêt\tB\tutile\tabsent\t\nprêt\tC\tutile\tabsent\t",
+           "A\tB\tutile\tprésent/oui\t", "A\tB\tnon?\tabsent\t"]
+        .allSatisfy { parseSemanticMap($0).error != nil }, "carte : lignes invalides refusées")
+
     // Secrets : aucun extrait d'une ligne sensible ne doit contenir la valeur.
     let secretLine = "let apiKey = \"valeur_factice_1234\"; print(x!) // TODO retirer"
     let secretScan = analyse(text: secretLine, relativePath: "S.swift")
@@ -2638,6 +2946,7 @@ func runAudit(_ argv: [String]) -> Int32 {
     if let score = options.score {
         return runScore(answers: score.answers, report: score.report)
     }
+    if let map = options.semanticMap { return runSemanticMap(map) }
     if options.gitState {
         return printGitState(root: canonicalPath(options.root), timeout: options.timeout)
     }

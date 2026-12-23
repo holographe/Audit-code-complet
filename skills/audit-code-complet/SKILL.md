@@ -1,6 +1,6 @@
 ---
 name: audit-code-complet
-description: 'À utiliser quand l''utilisateur demande d''auditer, relire, passer en revue ou vérifier la qualité d''un projet ou d''un fichier de code (bugs, failles de sécurité, robustesse, concurrence, fuites de ressources), ou de corriger les défauts trouvés avec preuve par les tests. Workflow en 7 étapes : état de départ, cadrage, cartographie, revue statique, confirmation des défauts par des preuves, correction itérative avec accord de l''utilisateur, rapport final avec niveau de confiance justifié. Mots-clés : audit, revue de code, code review, vérifier mon code, chercher les bugs, sécurité, qualité du code, audit incrémental, reprise d''un audit interrompu.'
+description: 'À utiliser quand l''utilisateur demande d''auditer, relire, passer en revue ou vérifier la qualité d''un projet ou d''un fichier de code (bugs, failles de sécurité, robustesse, concurrence, fuites de ressources), ou de corriger les défauts trouvés avec preuve par les tests. Workflow en 7 étapes : état de départ, cadrage, cartographie, revue statique, confirmation des défauts par des preuves, correction itérative avec accord de l''utilisateur, boucle d''amélioration facultative sur six dimensions avec juge indépendant et recherche d''idées fidèles à l''intention de l''utilisateur, rapport final avec niveau de confiance justifié. Mots-clés : audit, revue de code, code review, vérifier mon code, chercher les bugs, sécurité, qualité du code, audit incrémental, reprise d''un audit interrompu, boucle d''amélioration, idées pour améliorer ou construire mon projet.'
 user-invocable: true
 allowed-tools:
 - Read
@@ -107,11 +107,25 @@ mode obtenu.
 2. Poser **en une seule fois** (outil de question à l'utilisateur) les
    questions qui changent le travail : mode souhaité, comportement attendu, contraintes (sécurité,
    performance, compatibilité), zones à ignorer.
-3. Deux modes :
+3. Trois modes :
    - **A — Audit seul** : lecture, outils d'analyse, tests existants. Aucune
      modification de fichiers du projet (les tests ajoutés nécessitent un accord).
    - **B — Audit + corrections** : étape 5 en plus.
+   - **C — Boucle d'amélioration** : mode B répété, jugé à chaque tour par un
+     contexte vierge sur six dimensions (sémantique, qualité, fiabilité,
+     robustesse, performance, durabilité), et construction d'idées choisies avec
+     l'utilisateur. Seulement si l'utilisateur le demande ou
+     l'accepte : c'est le mode le plus long et le plus coûteux. Fixer en même
+     temps un critère vérifiable par dimension, le nombre maximal de tours, le nombre
+     de passes d'idées (3 par défaut) et le mandat (ce que l'agent peut construire sans redemander).
 4. Annoncer le plan avant d'agir.
+5. **Une question posée arrête le travail.** Terminer le message par les
+   questions, puis attendre la réponse de l'utilisateur, à toutes les étapes. D'ici
+   là : ne rien lancer de nouveau, ne pas répondre à sa place, ne pas reposer les
+   questions. La fin d'une tâche de fond ou d'un sous-agent n'est **pas une
+   réponse** : noter son résultat au journal, le dire en une phrase, et s'arrêter
+   de nouveau. Ne lancer une tâche de fond avant une question que si elle ne
+   dépend pas de la réponse et ne modifie rien.
 
 ## Étape 2 — Cartographie
 
@@ -254,7 +268,7 @@ Sévérité :
 - **MOYEN** : robustesse (cas limite, erreur mal gérée, fuite lente).
 - **FAIBLE** : lisibilité, style. Listés groupés ; jamais corrigés sans demande.
 
-## Étape 5 — Correction itérative (mode B uniquement)
+## Étape 5 — Correction itérative (modes B et C)
 
 1. Ne traiter que les défauts CONFIRMÉS (un SUSPECTÉ seulement si l'utilisateur
    le décide). Présenter les correctifs **par lot** : tableau + diffs minimaux +
@@ -288,6 +302,22 @@ Sévérité :
 7. Sans infrastructure de tests : proposer un petit banc d'essai minimal ;
    sinon marquer « non testable automatiquement », vérifier par compilation et
    relecture, et le dire dans le rapport.
+8. **Contre-lecture (mode B)** : si un défaut CRITIQUE ou HAUT a été corrigé,
+   proposer un jugement par un contexte vierge (`references/boucle-amelioration.md`,
+   section 4). Celui qui corrige est mauvais juge de sa correction. Sans
+   contre-lecture, l'écrire dans le rapport.
+
+### Boucle d'amélioration (mode C)
+
+Lire `references/boucle-amelioration.md` en entier, **comprendre** l'idée de
+l'utilisateur, puis répéter : **juger**
+(contexte vierge, jamais l'auditeur), **décider**, **corriger** (un défaut = un
+changement isolé), **améliorer** (gain mesuré, avec accord), **imaginer**
+(librement, surprises comprises et signalées), **construire** (ce que l'utilisateur
+a retenu, avec une prédiction vérifiée). Six arrêts : TERMINÉ, NON JUGÉ, ATTENTE,
+RÉGRESSION, PLATEAU, BUDGET. TERMINÉ exige une passe finale par un
+autre modèle et la validation de la sémantique par l'utilisateur. Les six dimensions ont un état prouvé (ATTEINT, NON ATTEINT, NON
+MESURÉ), jamais une note.
 
 ## Étape 6 — Rapport final (obligatoire)
 
@@ -301,6 +331,14 @@ juge juste, faux ou à revoir, et l'inscrire dans le journal avec sa raison. Ne
 pas insister s'il ne répond pas. Au prochain audit, ne pas représenter un défaut
 jugé faux sans élément nouveau, et donner la part jugée juste (« 7 sur 8 ») : c'est
 la mesure de la confiance qu'on peut accorder à l'audit.
+
+**Et ensuite ?** (tous les modes) Terminer par un échange sur la suite du projet, à
+part des défauts : restituer en deux ou trois phrases l'idée que l'on a comprise,
+puis proposer des idées selon la section 3.3 de `references/boucle-amelioration.md` :
+sans quota, chacune avec son origine (ses mots, une piste, la suite d'une autre idée…,
+ou une **surprise** annoncée comme telle). Sans réponses de l'utilisateur
+sur son intention, les présenter comme des suppositions. Une passe en modes A et B ;
+en mode C, celles qui restent. Ne rien construire sans accord.
 
 ## Journal d'état
 
@@ -321,8 +359,13 @@ un audit incrémental.
   de rescanner les fichiers inchangés, il **ne prouve aucune relecture**.
 
 ## Règles strictes
+- Une idée n'est pas un défaut : les séparer dans le rapport, et ne jamais répondre à
+  la place de l'utilisateur sur ce qu'il veut.
 - Citer `fichier:ligne` pour chaque défaut et vérifier que la ligne existe.
 - Ne jamais affirmer qu'un test a passé sans l'avoir exécuté dans cette session.
+- Ne jamais supprimer, désactiver ou assouplir un test ou un critère pour obtenir
+  un résultat au vert. Un test réellement faux se corrige avec l'accord de
+  l'utilisateur, en le disant.
 - Si deux approches de correction se valent, les présenter brièvement et laisser
   l'utilisateur choisir.
 - Si le contexte devient trop gros, résumer l'état (liste des défauts, statuts,
@@ -333,4 +376,8 @@ un audit incrémental.
 1. Compiler (les deux modes), puis `--selftest scripts/selftest-fixtures` et
    `scripts/test-integration.sh <travail>/audit-helper`.
 2. Mesurer ce que le skill trouve : voir « Banc » dans `LISEZMOI.md`.
-3. Enregistrer dans git seulement si les deux premiers points sont au vert.
+3. Un défaut réel manqué, ou un faux positif signalé par l'utilisateur, devient un
+   cas du banc (défaut ou leurre) : ajout seulement, jamais de retrait. Comparer
+   deux versions du skill sur le **même** banc, et plusieurs fois : une note varie
+   d'un passage à l'autre.
+4. Enregistrer dans git seulement si les deux premiers points sont au vert.

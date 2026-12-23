@@ -589,5 +589,24 @@ printf '#!/bin/sh\nexit 0\n' > "$T/kn/bin/swift"; chmod +x "$T/kn/bin/swift"
 PATH="$T/kn/bin:$PATH" perl -e 'alarm 30; exec @ARGV' "$BIN" "$T/kn/p" --tests --text > "$T/kn.txt" 2>/dev/null
 check "trousseau : fichier non lu signalé (Tube.swift)" grep -q 'non lus par la détection du trousseau.*Tube.swift' "$T/kn.txt"
 
+# 44. --semantic-map : l'idée de l'utilisateur comparée au projet.
+printf '# carte\nLivre\tPrêt\tessentiel\tprésent/présent\tje prête mes livres\tprêter un livre, x.swift:3\nPrêt\tAmi\tessentiel\tabsent/absent\tdit\t\nLivre\tAmi\t?\tabsent/partiel\t\t\nLivre\t!Courriel\t?\tabsent/absent\t\t\n' > "$T/carte.tsv"
+"$BIN" --semantic-map "$T/carte.tsv" > "$T/carte.txt" 2>/dev/null
+check "carte : code de sortie 0" test $? -eq 0
+check "carte : manque essentiel" grep -q 'MANQUE ESSENTIEL   Prêt — Ami' "$T/carte.txt"
+check "carte : question ouverte" grep -q 'À DEMANDER         Livre — Ami (absent/partiel)' "$T/carte.txt"
+check "carte pleine : piste" grep -q 'PISTE              Livre — Ami, par Prêt' "$T/carte.txt"
+check "carte : désaccord des lectures" grep -q 'désaccord sur 1 relation(s) sur 3' "$T/carte.txt"
+check "carte : concept piège écarté" grep -q 'Concept piège : écarté' "$T/carte.txt"
+check "carte : signature d'un concept" grep -q 'Prêt .*décidée 2/2 .*1/2' "$T/carte.txt"
+check "carte : sens du lien" grep -q 'constaté : prêter un livre' "$T/carte.txt"
+check "carte : état" grep -q 'ÉTAT SÉMANTIQUE : NON ATTEINT' "$T/carte.txt"
+printf 'Livre\tPrêt\tessentiel\tprésent\tancien format\n' > "$T/carte5.tsv"
+check "carte de la 5.0 (5 colonnes) : toujours lue" "$BIN" --semantic-map "$T/carte5.tsv"
+printf 'Livre\tPrêt\toui\tprésent\t\n' > "$T/carte2.tsv"
+"$BIN" --semantic-map "$T/carte2.tsv" > /dev/null 2> "$T/carte2.txt"
+check "carte invalide : code de sortie 1" test $? -eq 1
+check "carte invalide : ligne citée" grep -q 'ligne 1' "$T/carte2.txt"
+
 echo "intégration : $((TOTAL - FAILS))/$TOTAL réussis"
 [ $FAILS -eq 0 ]

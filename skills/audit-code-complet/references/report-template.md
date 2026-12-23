@@ -7,7 +7,7 @@ importantes : c'est ce qui permet de vérifier que les tests ont réellement tou
 ~~~
 # Rapport d'audit — <projet> — <date>
 
-Mode : A (audit seul) | B (audit + corrections)
+Mode : A (audit seul) | B (audit + corrections) | C (boucle d'amélioration)
 Périmètre : <dossiers/fichiers> · Langage(s) : <…>
 Environnement : <versions compilateur/OS> · Commit : <sha court> · Branche/point de retour : <…>
 Portée : complète | incrémentale depuis <commit> (non revu : …)
@@ -40,12 +40,24 @@ STATUT : CONFIRMÉ | CONFIRMÉ PAR LECTURE | SUSPECTÉ | MANUEL
 ## Défauts FAIBLES (liste groupée, non corrigés)
 - fichier:ligne — description
 
+## Six dimensions (mode C ; sinon « néant »)
+Arrêt : TERMINÉ | NON JUGÉ | ATTENTE | RÉGRESSION | PLATEAU | BUDGET, après <n> tours sur <max>
+| Dimension | Critère fixé au cadrage | Au départ | À la fin | Preuve |
+|---|---|---|---|---|
+| Sémantique | | ATTEINT / NON ATTEINT / NON MESURÉ | | validation de l'utilisateur, relations voulues présentes : n sur m, indécises : n |
+| Qualité | | | | |
+| Fiabilité | | | | |
+| Robustesse | | | | |
+| Performance | | | | |
+| Durabilité | | | | |
+Leçon : pourquoi ces défauts sont apparus, et ce qui empêche maintenant leur retour.
+
 ## Vérifications exécutées
 | Commande exacte | Résultat | Remarque |
 |---|---|---|
 | swift build | OK, 0 avertissement nouveau | |
 | swift test (×3) | 42/42 passés | |
-Contrôle du diff (mode B) : git diff --stat → <résumé>, aucun fichier imprévu.
+Contrôle du diff (modes B et C) : git diff --stat → <résumé>, aucun fichier imprévu.
 Fin de la sortie brute des échecs ou des commandes clés :
 <extrait>
 
@@ -53,12 +65,19 @@ Fin de la sortie brute des échecs ou des commandes clés :
 - Lu intégralement : <liste> · Non lu : <liste et raison>
 - Vérifié, et comment : …
 - Non vérifié : … (réseau réel, matériel, UI, charge, versions d'OS, etc.)
+- Jugement indépendant : <verdict et modèle, à chaque passe> | non fait (raison)
 - Niveau de confiance : haut | moyen | faible
   Critères remplis : … · Critères manquants : …
 - Ce niveau est une estimation, pas une garantie d'absence de défauts.
 
 ## Recommandations (par priorité)
 1. …
+
+## Et ensuite ? (idées, pas des défauts ; toutes en une ligne, les recommandées en premier)
+Ce que j'ai compris de votre projet : <deux ou trois phrases, avec les mots de l'utilisateur>
+| Idée | Origine (vos mots / piste / parcours / analogie / suite de … / SURPRISE) | Ce que vous pourrez faire | Plus petite version | Coût et risque | Ce qui montrerait qu'elle est mauvaise |
+|---|---|---|---|---|---|
+Question à trancher en premier : <une seule>
 ~~~
 
 # Grille du niveau de confiance
@@ -71,5 +90,6 @@ Fin de la sortie brute des échecs ou des commandes clés :
 | Outils d'analyse (linter, sanitizer) | au moins un exécuté | absents, raison dite | non exécutés sans raison |
 | Défauts ouverts | aucun CRITIQUE, HAUT ni MOYEN | des MOYEN | un CRITIQUE ou HAUT (ou MANUEL) |
 
+En mode C, sans passe finale par un autre modèle, le niveau ne dépasse pas « moyen ».
 Le niveau global est le **plus bas** des critères pertinents. Sans exécution réelle des
 tests, le niveau ne peut pas dépasser « faible ».

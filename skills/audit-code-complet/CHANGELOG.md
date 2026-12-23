@@ -1,5 +1,46 @@
 # Journal des versions
 
+## v5.1.0 — la signature des concepts, des idées libres, des constructions prouvées
+Issue de l'audit de la 5.0.1 par un juge indépendant (un HAUT, huit MOYEN) et des décisions de l'utilisateur.
+- **Mesure sémantique (HAUT)** : sur une carte entièrement remplie, `--semantic-map` ne donnait jamais de piste et taisait ce que
+  le projet fait sans que l'utilisateur l'ait dit. Chaque concept est maintenant comparé par sa **signature** (ses relations
+  avec tous les autres) ; questions classées par ce que leur réponse peut révéler ; concept écarté compté une seule fois.
+- **Sens du lien** : la relation voulue et la relation constatée sont écrites en une phrase et montrées côte à côte.
+- **Fiabilité de la lecture** : plusieurs lectures (`présent/absent`), désaccord affiché, concept piège (`!Nom`).
+- Un manque prouvé donne NON ATTEINT même si une autre relation est inconnue (avant : NON MESURÉ).
+- **Idées libres**, par décision de l'utilisateur : plus de quota, surprises permises et signalées, idées nées d'une autre idée.
+  Seule borne : le nombre de passes d'idées fixé au cadrage (3 par défaut en mode C), qu'aucun arrêt ne supprime. Les garde-fous (prédiction écrite avant, vérification par une lecture
+  vierge) portent sur ce qu'on affirme et construit.
+- **Boucle** : comprendre avant de juger ; arrêt NON JUGÉ quand il n'y a pas de juge ou d'autre modèle ; un FAIBLE ne relance
+  plus de tour ; le mandat « Compléter » exclut les importances supposées ; validation par question ouverte.
+- Une lecture manquante compte comme inconnue, jamais comme un accord ; deux graphies d'un même concept sont refusées.
+- Les cartes de la 5.0 (cinq colonnes) restent lisibles, « importance supposée » comprise.
+- Tests : 206 contrôles d'intégration (200 avant), 73 contrôles embarqués (53 avant).
+
+## v5.0.1 — une question posée arrête le travail
+- **Défaut (MOYEN)**, vu par l'utilisateur au premier vrai dialogue (Scan-ClamAV) : après ses questions, l'agent continuait
+  dès qu'une tâche de fond se terminait, ou reposait les questions, sans attendre la réponse. Aucune règle ne l'interdisait.
+- Règle ajoutée au cadrage (étape 1, point 5) et rappelée dans la dimension sémantique et l'arrêt ATTENTE.
+- `audit-helper` : seul le numéro de version change.
+
+## v5.0.0 — construire avec l'utilisateur : dimension sémantique, boucle d'amélioration, juge indépendant
+- **Mode C** (facultatif) : juger, décider, corriger, améliorer, construire, jusqu'à un arrêt défini (TERMINÉ, ATTENTE,
+  RÉGRESSION, PLATEAU, BUDGET). Détail dans `references/boucle-amelioration.md`.
+- **Six dimensions** : sémantique, qualité, fiabilité, robustesse, performance, durabilité ; critère fixé au cadrage, état
+  prouvé, jamais une note.
+- **Sémantique** : ce qui manque à l'idée de l'utilisateur, et non plus seulement ce qui est faux. Dialogue (restitution,
+  trois questions au plus), carte des concepts, trois idées au plus, construction de la plus petite version, validation par
+  l'utilisateur seul. Mandat d'autonomie à trois niveaux.
+- **`--semantic-map`** : compare la carte de l'utilisateur au projet (manques, surplus, pistes, relations indécises).
+- **« Et ensuite ? »** : tout audit se termine par un échange sur la suite, séparé des défauts.
+- **Juge indépendant** : le verdict vient d'un contexte vierge, sans le raisonnement de l'auditeur ; passe finale par un
+  autre modèle. En mode B, contre-lecture proposée après un défaut CRITIQUE ou HAUT.
+- Règle stricte : ne jamais assouplir un test ou un critère pour obtenir du vert. Le banc s'enrichit des défauts manqués.
+- Tests : 200 contrôles d'intégration (194 avant), 53 contrôles embarqués (48 avant).
+- **Écartés du document d'origine, par choix** : note composite sur 10 (non mesurable, une moyenne cache un échec) ;
+  « gravité ≥ 8 = HAUT » (la gravité ne baisse pas en corrigeant : la boucle ne finirait jamais) ; test de McNemar (aucun
+  résultat significatif sous 6 cas changés) ; ECE et seuils de service en ligne (P95 ≤ 200 ms) ; 50 cas synthétiques.
+
 ## v4.2.1 — suite de l'audit de la 4.2.0 : toutes les clés git qui lancent une commande
 - **Sécurité (MOYEN)** : un dépôt piégé pouvait faire exécuter du code par `git log --show-signature`, `git verify-commit`
   (`gpg.program`, `gpg.*.program`) ; preuve exécutée avant correction. Même famille, neutralisée par précaution :
