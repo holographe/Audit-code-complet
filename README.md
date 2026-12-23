@@ -18,6 +18,7 @@ Installable directement via : `npx skills add holographe/audit-code-complet`
 
 ```sh
 git clone https://github.com/holographe/audit-code-complet.git
+cd audit-code-complet
 # Claude Code
 rm -rf ~/.claude/skills/audit-code-complet && mkdir -p ~/.claude/skills && cp -R skills/audit-code-complet ~/.claude/skills/
 # Vibe
